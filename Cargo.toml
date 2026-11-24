@@ -27,7 +27,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 serde-xml-rs = "0.8"
-toml = "1.2.0"
+toml = "1.2.2"
 java-properties = "2"
 colored = "3.1"
 clap = "4.6"
@@ -52,7 +52,7 @@ tokio = { version = "1.54", features = ["full"] }
 async-nats = "0.52"
 minio = "0.4"
 rprompt= "2.2"
-makefile-lossless="0.4.8"
+makefile-lossless="0.4.9"
 enable-ansi-support = "0.3.1"
 ctrlc = "3.5"
 
