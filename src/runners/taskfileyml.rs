@@ -17,40 +17,42 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let makefile_meta_text =
+    let task_list_text =
         capture_command_output(&get_go_task_command().unwrap(), &["--list-all"])
             .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
-    let re = Regex::new(r"^\* [a-zA-Z0-9._-]+:.*").unwrap();
-    let tasks: Vec<Task> = makefile_meta_text
-        .lines()
-        .filter(|line| re.is_match(line))
-        .flat_map(|line| {
-            let mut parts = line.splitn(2, ":");
-            let mut task_name = parts.next().unwrap().trim().to_owned();
-            if task_name.starts_with("* ") {
-                task_name = task_name.split_off(2);
+    Ok(parse_tasks(&task_list_text))
+}
+
+/// Parse the output of `task --list-all`, e.g. `* docs:serve:   Serve docs   (aliases: docs:s, d:s)`.
+///
+/// Task names can contain colons (namespaces of `includes`), so a name ends at the first colon
+/// followed by whitespace or the end of the line. `--json` is not used, because older versions
+/// (e.g. 3.24 - 3.40) execute the `status` commands of all tasks, or don't output the aliases.
+fn parse_tasks(task_list_text: &str) -> Vec<Task> {
+    let task_re = Regex::new(r"^\* (.+?):(?:\s+(.*))?$").unwrap();
+    // aliases are always the last column, and the description can contain `(aliases:` too
+    let aliases_re = Regex::new(r"^(.*)\(aliases: (.+)\)$").unwrap();
+    let mut tasks: Vec<Task> = vec![];
+    for line in task_list_text.lines() {
+        let Some(captures) = task_re.captures(line.trim_end()) else {
+            continue;
+        };
+        let task_name = &captures[1];
+        let description = captures.get(2).map_or("", |m| m.as_str());
+        if let Some(captures) = aliases_re.captures(description) {
+            tasks.push(task!(task_name, "task", captures[1].trim()));
+            for alias in captures[2].split(',') {
+                tasks.push(task!(
+                    alias.trim(),
+                    "task",
+                    format!("Alias for {}", task_name)
+                ));
             }
-            let description = parts.next().unwrap_or("").trim().to_owned();
-            let mut tasks: Vec<Task> = vec![];
-            if description.contains("(aliases:") {
-                let offset = description.find("(aliases:").unwrap();
-                let task_description = description[..offset].trim().to_owned();
-                tasks.push(task!(task_name, "task", task_description));
-                let aliases = description[offset + 9..description.len() - 1].trim();
-                for alias in aliases.split(",") {
-                    tasks.push(task!(
-                        alias.trim(),
-                        "task",
-                        format!("Alias for {}", task_name)
-                    ));
-                }
-            } else {
-                tasks.push(task!(task_name, "task", description));
-            }
-            tasks
-        })
-        .collect();
-    Ok(tasks)
+        } else {
+            tasks.push(task!(task_name, "task", description));
+        }
+    }
+    tasks
 }
 
 pub fn run_task(
@@ -92,6 +94,85 @@ mod tests {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
         }
+    }
+
+    fn parse(text: &str) -> Vec<(String, String)> {
+        parse_tasks(text)
+            .into_iter()
+            .map(|task| (task.name, task.description))
+            .collect()
+    }
+
+    fn pairs(tasks: &[(&str, &str)]) -> Vec<(String, String)> {
+        tasks
+            .iter()
+            .map(|(name, description)| (name.to_string(), description.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn test_parse_namespaced_tasks() {
+        // output of go-task 3.55.0
+        let text = "\
+task: Available tasks for this project:
+* default:            \n\
+* hello:              Say: hello      (aliases: hi, h:i)
+* docs:api:gen:       Gen: api          (aliases: d:api:gen)
+* docs:build:                           (aliases: d:build)
+* docs:serve:         Serve docs
+* start:*:            wildcard
+";
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("default", ""),
+                ("hello", "Say: hello"),
+                ("hi", "Alias for hello"),
+                ("h:i", "Alias for hello"),
+                ("docs:api:gen", "Gen: api"),
+                ("d:api:gen", "Alias for docs:api:gen"),
+                ("docs:build", ""),
+                ("d:build", "Alias for docs:build"),
+                ("docs:serve", "Serve docs"),
+                ("start:*", "wildcard"),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_parse_aliases_in_description() {
+        let text = "\
+* tricky:             See (aliases: foo) docs
+* tricky2:            See (aliases: foo) docs      (aliases: t2)
+";
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("tricky", "See (aliases: foo) docs"),
+                ("tricky2", "See (aliases: foo) docs"),
+                ("t2", "Alias for tricky2"),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_parse_special_names() {
+        let text = "\
+* a/b+c@d:            special chars
+* with space:         spaced
+* 部署:                 中文
+* empty:
+";
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("a/b+c@d", "special chars"),
+                ("with space", "spaced"),
+                ("部署", "中文"),
+                ("empty", ""),
+            ])
+        );
+        assert!(parse("task: No tasks available\n").is_empty());
     }
 
     #[test]
