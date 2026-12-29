@@ -421,9 +421,9 @@ Task Keeper will try to find Node from `$HOME/.nvm/versions/node` or `$HOME/.vol
 sq is a command-line snippets keeper to manage cli snippets, and it's based on Just command runner.
 
 - List snippets: `sq list`
-- Add snippet: `sq add snippet_name`
+- Add snippet: `sq add snippet_name`. The command is saved literally, and `{{` is escaped as `{{{{`. Please use `sq edit` for just features, such as parameters and `{{name}}` interpolation.
 - Edit snippet: `sq edit snippet_name`. sq uses `EDITOR` environment variable to open snippets justfile.
-- Run snippet: `sq snippet_name`
+- Run snippet: `sq snippet_name`. Snippets run in the current directory, and `{{justfile_directory()}}` is `$HOME/.tk`.
 
 Snippets justfile: `$HOME/.tk/snippets.just`.
 

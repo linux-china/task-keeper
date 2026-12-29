@@ -1,10 +1,11 @@
+use anyhow::{Context, bail};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::Shell;
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io;
-use std::io::{BufRead, BufReader, Stdin, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 /// version from Cargo.toml, same as tk because sq is released with task-keeper
@@ -42,7 +43,10 @@ fn main() {
             list_snippets();
         }
         Some(("add", add_matches)) => {
-            add_snippet(add_matches);
+            if let Err(e) = add_snippet(add_matches) {
+                eprintln!("{} {:#}", "error:".bold().red(), e);
+                std::process::exit(1);
+            }
         }
         Some(("edit", edit_matches)) => {
             edit_snippet(edit_matches);
@@ -75,14 +79,21 @@ fn get_snippets_file() -> PathBuf {
 pub fn run_snippet(args: &[&str]) {
     dotenvx_rs::dotenv().ok();
     let snippet_file = get_snippets_file();
-    let mut just_args = vec!["just", "-f", snippet_file.to_str().unwrap()];
-    just_args.extend(args.iter().skip(1));
+    let just_args = build_run_args(snippet_file.to_str().unwrap(), &args[1..]);
     unsafe {
         std::env::set_var("JUST_UNSTABLE", "1");
     }
     if let Err(code) = just::run(just_args.iter()) {
         std::process::exit(code);
     }
+}
+
+/// just runs recipes in the directory of the justfile by default, which is `~/.tk` for snippets,
+/// so the current directory is passed as the working directory.
+fn build_run_args<'a>(snippet_file: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut just_args = vec!["just", "-f", snippet_file, "-d", "."];
+    just_args.extend(args);
+    just_args
 }
 
 fn list_snippets() {
@@ -93,9 +104,85 @@ fn list_snippets() {
     }
 }
 
-fn add_snippet(matches: &ArgMatches) {
+fn add_snippet(matches: &ArgMatches) -> anyhow::Result<()> {
     let snippets_file_path = get_snippets_file();
-    let json_text = capture_command_output(
+    let snippets = load_snippets(&snippets_file_path)
+        .with_context(|| format!("failed to load {}", snippets_file_path.display()))?;
+    // read cli
+    let cli = read_input("Cli: ")?.unwrap_or_default();
+    if cli.is_empty() {
+        bail!("command is empty, and no snippet is added");
+    }
+    // read name
+    let mut name_arg = matches.get_one::<String>("name").cloned();
+    let name = loop {
+        let name = match name_arg.take() {
+            Some(name) => name,
+            None => read_input("Name: ")?.context("name is missing, and no snippet is added")?,
+        };
+        match check_snippet_name(&name, &snippets) {
+            Ok(()) => break name,
+            Err(e) if io::stdin().is_terminal() => {
+                println!("{}", format!("{}, please input another name", e).red());
+            }
+            // the next line of piped input is the description instead of another name
+            Err(e) => return Err(e),
+        }
+    };
+    // read description
+    let description = read_input("Description: ")?.unwrap_or_default();
+    // append to snippets file
+    append_snippet(
+        &snippets_file_path,
+        &format_snippet(&name, &description, &cli),
+    )
+    .with_context(|| format!("failed to add {}", name))?;
+    println!("{} added successfully", name);
+    Ok(())
+}
+
+/// Read a trimmed line from stdin, and `None` means end of input
+fn read_input(prompt: &str) -> io::Result<Option<String>> {
+    print!("{}", prompt.bold());
+    io::stdout().flush()?;
+    let mut line = String::new();
+    let size = io::stdin().read_line(&mut line)?;
+    Ok((size > 0).then(|| line.trim().to_owned()))
+}
+
+fn check_snippet_name(name: &str, snippets: &JustfileJson) -> anyhow::Result<()> {
+    if name.is_empty() {
+        bail!("Snippet name is empty");
+    }
+    let name_pattern = regex::Regex::new("^[a-zA-Z_][a-zA-Z0-9_-]*$").unwrap();
+    if !name_pattern.is_match(name) {
+        bail!(
+            "Snippet name `{}` is invalid: only letters, digits, `_` and `-` are allowed, and it can't start with a digit or `-`",
+            name
+        );
+    }
+    if SUB_COMMANDS.contains(&name) {
+        bail!("`{}` is a sub command of sq", name);
+    }
+    if snippets.recipes.contains_key(name) {
+        bail!("Snippet of {} exists already", name);
+    }
+    Ok(())
+}
+
+/// The command is saved literally, so `{{` is escaped as `{{{{` to avoid just interpolation
+fn format_snippet(name: &str, description: &str, cli: &str) -> String {
+    format!(
+        "\n# {}\n{}:\n  {}\n",
+        description,
+        name,
+        cli.replace("{{", "{{{{")
+    )
+}
+
+/// Parse snippets file by just, and syntax errors are returned as error
+fn load_snippets(snippets_file_path: &Path) -> anyhow::Result<JustfileJson> {
+    let output = capture_command_output(
         "just",
         &[
             "--unstable",
@@ -105,70 +192,30 @@ fn add_snippet(matches: &ArgMatches) {
             snippets_file_path.to_str().unwrap(),
         ],
     )
-    .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))
-    .unwrap();
-    let jsonfile_json = serde_json::from_str::<JustfileJson>(&json_text).unwrap();
-    let mut cli = String::new();
-    let mut name = if let Some(name) = matches.get_one::<String>("name") {
-        name.clone()
-    } else {
-        String::new()
-    };
-    let mut description = String::new();
-    // read cli
-    print!("{}", "Cli: ".bold());
-    std::io::stdout().flush().unwrap();
-    let stdin = std::io::stdin();
-    stdin.read_line(&mut cli).unwrap();
-    // read name
-    if name.is_empty() {
-        name = read_snippet_name(&stdin, &jsonfile_json);
-    } else {
-        if jsonfile_json.recipes.contains_key(name.as_str()) {
-            println!(
-                "{}",
-                format!(
-                    "Snippet of {} exits already, please input another name",
-                    name
-                )
-                .red()
-            );
-            name = read_snippet_name(&stdin, &jsonfile_json);
-        }
+    .context("failed to run just, please install it from https://just.systems")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
-    // read description
-    print!("{}", "Description: ".bold());
-    std::io::stdout().flush().unwrap();
-    stdin.read_line(&mut description).unwrap();
-    // append to snippets file
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .append(true)
-        .open(&snippets_file_path)
-        .unwrap();
-    file.write_all(format!("\n# {}\n{}:\n  {}\n", description.trim(), name.trim(), cli).as_bytes())
-        .unwrap();
-    println!("{} added successfully", name.trim());
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-fn read_snippet_name(stdin: &Stdin, summary: &JustfileJson) -> String {
-    let mut name = String::new();
-    print!("{}", "Name: ".bold());
-    std::io::stdout().flush().unwrap();
-    stdin.read_line(&mut name).unwrap();
-    let temp_name = name.trim();
-    if summary.recipes.contains_key(temp_name) {
-        println!(
-            "{}",
-            format!(
-                "Snippet of {} exits already, please input another name",
-                temp_name
-            )
-            .red()
-        );
-        return read_snippet_name(stdin, summary);
-    }
-    name
+/// Append the snippet only if the new content is valid, because one syntax error makes all snippets unavailable
+fn append_snippet(snippets_file_path: &Path, snippet: &str) -> anyhow::Result<()> {
+    let mut content = std::fs::read(snippets_file_path)?;
+    content.extend_from_slice(snippet.as_bytes());
+    // in the same directory to resolve relative paths of `import` and `mod`
+    let mut new_file = tempfile::Builder::new()
+        .prefix(".snippets-")
+        .suffix(".just")
+        .tempfile_in(snippets_file_path.parent().unwrap())?;
+    new_file.write_all(&content)?;
+    load_snippets(&new_file.into_temp_path())?;
+    // append instead of renaming the new file, because snippets.just may be a symbolic link
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(snippets_file_path)?
+        .write_all(snippet.as_bytes())?;
+    Ok(())
 }
 
 fn edit_snippet(matches: &ArgMatches) {
@@ -422,6 +469,39 @@ mod tests {
     #[test]
     fn test_list_snippets() {
         list_snippets();
+    }
+
+    #[test]
+    fn test_check_snippet_name() {
+        let snippets: JustfileJson =
+            serde_json::from_str(r#"{"recipes": {"hello": {"name": "hello", "doc": null}}}"#)
+                .unwrap();
+        for name in ["dps", "_private", "docker-ps", "Docker_ps2", "import"] {
+            assert!(check_snippet_name(name, &snippets).is_ok(), "{}", name);
+        }
+        for name in [
+            "", "foo bar", "a:b", "1st", "-foo", "@foo", "foo\n", "名称", "hello", "list",
+        ] {
+            assert!(check_snippet_name(name, &snippets).is_err(), "{}", name);
+        }
+    }
+
+    /// Run an added snippet by the embedded just: the command is executed literally in the current directory
+    #[cfg(unix)]
+    #[test]
+    fn test_run_added_snippet() {
+        let dir = tempfile::tempdir().unwrap();
+        let snippets_file = dir.path().join("snippets.just");
+        let output_file = dir.path().join("output.txt");
+        let text = "{{.Names}} {{{x}}} {{{{y}}}} }}";
+        let cli = format!("(pwd; echo '{}') > '{}'", text, output_file.display());
+        std::fs::write(&snippets_file, format_snippet("demo", "desc", &cli)).unwrap();
+        let just_args = build_run_args(snippets_file.to_str().unwrap(), &["demo"]);
+        assert_eq!(just::run(just_args.iter()), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&output_file).unwrap(),
+            format!("{}\n{}\n", std::env::current_dir().unwrap().display(), text)
+        );
     }
 
     #[test]
