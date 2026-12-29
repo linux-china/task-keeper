@@ -1,0 +1,80 @@
+//! Tools are detected by the keys of `pyproject.toml`, not by similar text
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::process::{Command, Output, Stdio};
+
+/// Run tk in a project with the given `pyproject.toml`, and only `commands` are installed.
+fn run_tk(pyproject: &str, commands: &[&str], args: &[&str]) -> Output {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("fake-bin");
+    std::fs::create_dir(&bin).unwrap();
+    for command in commands {
+        let script = bin.join(command);
+        std::fs::write(&script, format!("#!/bin/sh\necho {command} \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(root.join("pyproject.toml"), pyproject).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_tk"))
+        .args(args)
+        .current_dir(root)
+        .env("HOME", root)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env_remove("TK_TASK_ID")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).to_string()
+}
+
+#[test]
+fn test_poe_is_not_reported_for_poetry_project() {
+    let pyproject = "[tool.poetry]\nname = 'demo'\n[tool.poetry.scripts]\nserve = 'demo:main'\n";
+    for args in [&["--list"][..], &["--doctor"], &["serve"], &["install"]] {
+        let output = run_tk(pyproject, &["poetry"], args);
+        assert!(output.status.success(), "{args:?} {output:?}");
+        assert!(!stdout(&output).contains("poethepoet"), "{args:?} {output:?}");
+    }
+    let output = run_tk(pyproject, &["poetry"], &["serve"]);
+    assert!(stdout(&output).contains("poetry run serve"), "{output:?}");
+}
+
+#[test]
+fn test_similar_names_and_comments_are_not_detected() {
+    for pyproject in [
+        "[tool.poetry-dynamic-versioning]\nenable = true\n",
+        "[tool.uv-dynamic-versioning]\nvcs = 'git'\n",
+        "# [tool.poetry]\n# [tool.poe.tasks]\n# [tool.uv]\n",
+    ] {
+        let output = run_tk(pyproject, &["poetry", "poe", "uv"], &["--list"]);
+        assert_eq!(
+            stdout(&output).trim(),
+            "No task runner or project management tool found!",
+            "{pyproject} {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{pyproject} {output:?}");
+    }
+}
+
+#[test]
+fn test_invalid_file_is_reported_once() {
+    let pyproject = "[tool.poetry]\nname = 'demo\n";
+    for args in [&["--list"][..], &["--list", "--json"], &["--doctor"], &["install"]] {
+        let output = run_tk(pyproject, &["poetry"], args);
+        let stderr = stderr(&output);
+        assert_eq!(stderr.matches("pyproject.toml is ignored").count(), 1, "{args:?} {output:?}");
+        assert!(stderr.contains("line 2"), "{args:?} {output:?}");
+    }
+    let output = run_tk(pyproject, &["poetry"], &["--list", "--json"]);
+    assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout).is_ok(), "{output:?}");
+    let output = run_tk(pyproject, &["poetry"], &["--doctor"]);
+    assert!(stdout(&output).contains("1 problems found!"), "{output:?}");
+}

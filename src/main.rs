@@ -589,6 +589,10 @@ fn diagnose() {
             );
         }
     }
+    // the reason is already printed by the detection of Poetry above
+    if common::parse_pyproject_toml().is_err() {
+        problems_count += 1;
+    }
     if runners::argcfile::is_available() {
         if !runners::argcfile::is_command_available() {
             problems_count += 1;

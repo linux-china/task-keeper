@@ -3,9 +3,10 @@ pub mod pyproject;
 pub mod version;
 
 use crate::errors::KeeperError;
+use colored::Colorize;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, sync::Once};
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -51,14 +52,80 @@ pub fn get_npm_command(package_json: &PackageJson) -> &'static str {
     "npm"
 }
 
+/// Whether `tool.<tool_name>` is declared in `pyproject.toml` of the current directory.
+///
+/// An invalid file is ignored with a warning, which is printed only once.
 pub fn pyproject_toml_has_tool(tool_name: &str) -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            let pyproject_file = dir.join("pyproject.toml");
-            pyproject_file.exists()
-                && std::fs::read_to_string(pyproject_file)
-                    .unwrap_or("".to_owned())
-                    .contains(&format!("[tool.{}", tool_name))
-        })
-        .unwrap_or(false)
+    match parse_pyproject_toml() {
+        Ok(pyproject) => has_tool(&pyproject, tool_name),
+        Err(e) => {
+            static WARNING: Once = Once::new();
+            WARNING.call_once(|| {
+                eprintln!(
+                    "{} pyproject.toml is ignored: {}",
+                    "[tk] Warning:".bold().yellow(),
+                    e.to_string().trim_end()
+                );
+            });
+            false
+        }
+    }
+}
+
+/// `pyproject.toml` of the current directory. It's empty if the file doesn't exist.
+pub fn parse_pyproject_toml() -> Result<toml::Table, toml::de::Error> {
+    let content = std::env::current_dir()
+        .and_then(|dir| fs::read_to_string(dir.join("pyproject.toml")))
+        .unwrap_or_default();
+    toml::from_str(&content)
+}
+
+fn has_tool(pyproject: &toml::Table, tool_name: &str) -> bool {
+    pyproject
+        .get("tool")
+        .is_some_and(|tools| tools.get(tool_name).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detect_tools(content: &str) -> Vec<&'static str> {
+        let pyproject = toml::from_str(content).unwrap();
+        ["poetry", "poe", "uv", "rye"]
+            .into_iter()
+            .filter(|tool_name| has_tool(&pyproject, tool_name))
+            .collect()
+    }
+
+    #[test]
+    fn test_has_tool() {
+        for (content, tools) in [
+            ("[tool.poetry]\nname = 'demo'", &["poetry"][..]),
+            ("[tool.poetry.scripts]\nserve = 'demo:main'", &["poetry"]),
+            ("[[tool.poetry.source]]\nname = 'demo'", &["poetry"]),
+            ("[tool.poe.tasks]\nhello = 'echo hello'", &["poe"]),
+            ("[ tool . \"poe\" ]", &["poe"]),
+            ("[tool]\nuv.package = false\nrye = {}", &["uv", "rye"]),
+            ("\u{feff}[tool.uv]\r\npackage = false\r\n", &["uv"]),
+        ] {
+            assert_eq!(detect_tools(content), tools, "{content}");
+        }
+    }
+
+    #[test]
+    fn test_has_tool_with_similar_text() {
+        for content in [
+            "",
+            "tool = 'poetry'",
+            "[project]\nname = 'poetry'",
+            "[tool.poetry-dynamic-versioning]\nenable = true",
+            "[tool.uv-dynamic-versioning]\nvcs = 'git'",
+            "# [tool.poetry]\n#[tool.poe.tasks]",
+            "[project]\ndescription = \"\"\"\n[tool.uv]\n\"\"\"",
+            "[other.tool.poetry]",
+        ] {
+            assert!(detect_tools(content).is_empty(), "{content}");
+        }
+    }
 }
