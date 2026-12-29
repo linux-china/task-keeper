@@ -61,7 +61,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * deno(deno.json): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
 * just(justfile): https://github.com/casey/just
-* Rakefile(rake): https://ruby.github.io/rake/
+* Rakefile(rake): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
 * invoke(tasks.py): https://www.pyinvoke.org/
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/
 * cargo-make(Makefile.toml):  https://github.com/sagiegurari/cargo-make

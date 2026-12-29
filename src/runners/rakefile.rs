@@ -2,8 +2,6 @@ use crate::command_utils::{capture_command_output, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use regex::Regex;
-use std::io::{BufRead, BufReader};
 use error_stack::Report;
 use which::which;
 
@@ -20,22 +18,31 @@ pub fn is_command_available() -> bool {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let rake_output = capture_command_output("rake", &["-AT"])
         .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
-    let re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-].*").unwrap();
-    let tasks: Vec<Task> = BufReader::new(rake_output.as_bytes())
+    Ok(parse_tasks(&rake_output))
+}
+
+/// Parse the output of `rake -AT`, e.g. `rake greet[name,greeting]  # Say hi`.
+/// The argument names are not part of the task name, so they are displayed in the description.
+fn parse_tasks(rake_output: &str) -> Vec<Task> {
+    rake_output
         .lines()
-        .filter(|line| line.is_ok() && re.is_match(line.as_ref().unwrap()))
-        .map(|line| line.unwrap())
-        .map(|line| {
-            let mut parts = line.split('#');
-            let mut task_name = parts.next().unwrap().trim().to_owned();
-            if task_name.starts_with("rake ") {
-                task_name = task_name.split_off(5);
-            }
-            let description = parts.next().unwrap_or("").trim().to_owned();
-            task!(task_name, "rake", description)
+        .filter_map(|line| line.strip_prefix("rake ")?.split_once("  # "))
+        .map(|(signature, comment)| {
+            let signature = signature.trim();
+            let task_name = get_task_name(signature);
+            let arg_names = &signature[task_name.len()..];
+            let description = format!("{} {}", arg_names, comment.trim());
+            task!(task_name, "rake", description.trim())
         })
-        .collect();
-    Ok(tasks)
+        .collect()
+}
+
+/// Get the task name without arguments, e.g. `greet` for `greet[Bob,Hi]`, with the same rule as rake.
+pub fn get_task_name(task: &str) -> &str {
+    match task.find('[') {
+        Some(offset) if offset > 0 && task.ends_with(']') => &task[..offset],
+        _ => task,
+    }
 }
 
 pub fn run_task(
@@ -54,6 +61,45 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_tasks() {
+        // output of rake 13.0.6
+        let text = "\
+Loading Rakefile
+rake a                     # \n\
+rake db:migrate[version]   # Migrate
+rake greet[name,greeting]  # Say hi
+rake nodesc[x]             # \n\
+rake plain                 # Fix issue #12 [wip]
+rake with space            # \n";
+        let tasks: Vec<(String, String)> = parse_tasks(text)
+            .into_iter()
+            .map(|task| (task.name, task.description))
+            .collect();
+        let expected = [
+            ("a", ""),
+            ("db:migrate", "[version] Migrate"),
+            ("greet", "[name,greeting] Say hi"),
+            ("nodesc", "[x]"),
+            ("plain", "Fix issue #12 [wip]"),
+            ("with space", ""),
+        ];
+        assert_eq!(
+            tasks,
+            expected.map(|(name, description)| (name.to_owned(), description.to_owned()))
+        );
+    }
+
+    #[test]
+    fn test_get_task_name() {
+        assert_eq!(get_task_name("greet"), "greet");
+        assert_eq!(get_task_name("greet[]"), "greet");
+        assert_eq!(get_task_name("db:migrate[a b,[c]]"), "db:migrate");
+        // not arguments for rake
+        assert_eq!(get_task_name("greet[Bob"), "greet[Bob");
+        assert_eq!(get_task_name("[Bob]"), "[Bob]");
+    }
 
     #[test]
     fn test_parse() {

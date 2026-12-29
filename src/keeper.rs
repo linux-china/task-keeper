@@ -21,7 +21,7 @@ pub fn run_tasks(
             //runner is specified
             if let Some(runner_tasks) = tasks_hashmap.get(cli_runner) {
                 for target_task_name in target_task_names {
-                    if contains_task(runner_tasks, target_task_name) {
+                    if contains_task(cli_runner, runner_tasks, target_task_name) {
                         task_count += 1;
                         run_runner_task(
                             cli_runner,
@@ -61,7 +61,7 @@ pub fn run_tasks(
                 let mut runner_task_found = false;
                 for runner in RUNNERS {
                     if let Some(tasks) = tasks_hashmap.get(*runner) {
-                        if contains_task(tasks, target_task_name) {
+                        if contains_task(runner, tasks, target_task_name) {
                             task_count += 1;
                             runner_task_found = true;
                             run_runner_task(
@@ -90,7 +90,13 @@ pub fn run_tasks(
     Ok(task_count)
 }
 
-fn contains_task(tasks: &[Task], task_name: &str) -> bool {
+fn contains_task(runner: &str, tasks: &[Task], task_name: &str) -> bool {
+    // rake tasks accept arguments after the name, e.g. `tk 'greet[Bob,Hi]'`
+    let task_name = if runner == "rake" {
+        runners::rakefile::get_task_name(task_name)
+    } else {
+        task_name
+    };
     tasks.iter().any(|task| task.name == task_name)
 }
 
@@ -463,6 +469,16 @@ mod tests {
             .map(|task| (task.name.as_str(), task.description.as_str()))
             .collect::<Vec<_>>();
         assert_eq!(tasks, vec![("deploy", "first"), ("build", "")]);
+    }
+
+    #[test]
+    fn test_contains_task_with_rake_args() {
+        let tasks = [task!("greet", "rake", "[name,greeting] Say hi")];
+        assert!(contains_task("rake", &tasks, "greet"));
+        assert!(contains_task("rake", &tasks, "greet[Bob,Hi]"));
+        assert!(!contains_task("rake", &tasks, "hello[Bob]"));
+        // only rake supports arguments in the task name
+        assert!(!contains_task("make", &tasks, "greet[Bob,Hi]"));
     }
 
     #[test]
