@@ -225,9 +225,10 @@ Available
 
 ### CMake
 
-Only support [cmake-conan](https://github.com/conan-io/cmake-conan), and conanfile.txt required.
+Available. If `conanfile.txt` or `conanfile.py` detected, `install` and `deps` tasks are available with [Conan 2](https://conan.io).
 
-Default build directory is `cmake-build-debug`, and you override it by `CMAKE_BINARY_DIR=_build tk build`.
+Default build directory is `cmake-build-debug`, and `cmake-build-release` for `tk release`. You can override both by
+`CMAKE_BINARY_DIR=_build tk build`.
 
 ### Meson
 
@@ -235,7 +236,8 @@ Available
 
 ### Swift
 
-Available. Please install [swift-outdated](https://github.com/kiliankoe/swift-outdated) for `outdated` operation.
+Available. Please install [swift-outdated](https://github.com/kiliankoe/swift-outdated) for `outdated` operation,
+and add [swift-docc-plugin](https://github.com/swiftlang/swift-docc-plugin) to `Package.swift` for `doc` operation.
 
 ### Bazel
 

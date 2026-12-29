@@ -39,7 +39,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         task_command_map.insert("start".to_string(), "composer run-script start".to_string());
     }
     task_command_map.insert("test".to_string(), "composer run-script test".to_string());
-    task_command_map.insert("deps".to_string(), "composer depends".to_string());
+    task_command_map.insert("deps".to_string(), "composer show --tree".to_string());
     task_command_map.insert("doc".to_string(), "composer doc".to_string());
     task_command_map.insert("clean".to_string(), "composer clear-cache".to_string());
     task_command_map.insert("outdated".to_string(), "composer outdated".to_string());

@@ -21,7 +21,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     task_command_map.insert("build".to_string(), "zig build".to_string());
     task_command_map.insert(
         "release".to_string(),
-        "zig build -Drelease-safe".to_string(),
+        "zig build -Doptimize=ReleaseSafe".to_string(),
     );
     task_command_map.insert("start".to_string(), "zig build run".to_string());
     task_command_map.insert("test".to_string(), "zig build test".to_string());

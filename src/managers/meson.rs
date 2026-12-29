@@ -2,7 +2,7 @@ use crate::command_utils::{run_command_line, run_command_line_with_args, Command
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use which::which;
 
 pub fn is_available() -> bool {
@@ -26,7 +26,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     task_command_map.insert("build".to_string(), format!("meson dist -C {}", &build_dir));
     task_command_map.insert(
         "test".to_string(),
-        format!("build_dir test -C {}", &build_dir),
+        format!("meson test -C {}", &build_dir),
     );
     task_command_map
 }
@@ -39,8 +39,9 @@ pub fn run_task(
     if let Some(command_line) = get_task_command_map().get(task) {
         if task != "sync" {
             let build_dir = get_build_dir();
-            if !PathBuf::from(&build_dir).join(&build_dir).exists() {
-                let _ = run_command_line(&format!("meson setup {}", build_dir), verbose);
+            if !is_configured(Path::new(&build_dir)) {
+                run_command_line(&format!("meson setup {}", build_dir), verbose)?
+                    .ensure_success(task)?;
             }
         }
         run_command_line_with_args(command_line, args, verbose)
@@ -50,6 +51,11 @@ pub fn run_task(
             "meson".to_string()
         ).into_report())
     }
+}
+
+/// Meson writes `coredata.dat` when the setup succeeds, so the directory left by a failed setup is not configured.
+fn is_configured(build_dir: &Path) -> bool {
+    build_dir.join("meson-private").join("coredata.dat").exists()
 }
 
 fn get_build_dir() -> String {
@@ -63,4 +69,27 @@ fn get_build_dir() -> String {
         }
     }
     "builddir".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let build_dir = dir.path().join("builddir");
+        assert!(!is_configured(&build_dir));
+        std::fs::create_dir_all(build_dir.join("meson-private")).unwrap();
+        assert!(!is_configured(&build_dir));
+        std::fs::write(build_dir.join("meson-private").join("coredata.dat"), "").unwrap();
+        assert!(is_configured(&build_dir));
+    }
+
+    #[test]
+    fn test_commands() {
+        for (task, command_line) in get_task_command_map() {
+            assert!(command_line.starts_with("meson "), "{}: {}", task, command_line);
+        }
+    }
 }

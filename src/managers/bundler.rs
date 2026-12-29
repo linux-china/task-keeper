@@ -19,7 +19,6 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     task_command_map.insert("install".to_string(), "bundle install".to_string());
     task_command_map.insert("compile".to_string(), "bundle check".to_string());
     task_command_map.insert("deps".to_string(), "bundle list".to_string());
-    task_command_map.insert("doc".to_string(), "bundle open".to_string());
     task_command_map.insert("clean".to_string(), "bundle clean".to_string());
     task_command_map.insert("outdated".to_string(), "bundle outdated".to_string());
     task_command_map.insert("update".to_string(), "bundle update".to_string());

@@ -24,7 +24,16 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         "deps".to_string(),
         "swift package show-dependencies".to_string(),
     );
-    task_command_map.insert("doc".to_string(), "bundle open".to_string());
+    // command of the swift-docc-plugin package
+    if std::fs::read_to_string("Package.swift")
+        .map(|manifest| manifest.contains("swift-docc-plugin"))
+        .unwrap_or(false)
+    {
+        task_command_map.insert(
+            "doc".to_string(),
+            "swift package generate-documentation".to_string(),
+        );
+    }
     task_command_map.insert("clean".to_string(), "swift package clean".to_string());
     // swift-outdated
     if which::which("swift-outdated").is_ok() {
