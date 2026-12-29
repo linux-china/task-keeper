@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -36,8 +36,7 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let json_text = capture_command_output("just", &["--unstable", "--dump", "--dump-format=json"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
+    let json_text = capture_task_list("just", &["--unstable", "--dump", "--dump-format=json"])?;
     serde_json::from_str::<JustfileJson>(&json_text)
         .map(|justfile_json| {
             let mut tasks: Vec<Task> = vec![];

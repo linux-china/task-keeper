@@ -31,6 +31,9 @@
   `task.sh` created by `tk --init shell` are changed too, but an existing `task.sh` should be updated by yourself
 - `.env.{profile}` overrides `.env` instead of replacing it: with `NODE_ENV=production`, variables in `.env` only were missing
   if `.env.production` exists. `APP_ENV`, `SPRING_PROFILES_ACTIVE` etc. can be set in `.env` too, not only `NODE_ENV`
+- Display the reason if tasks can't be listed, such as a syntax error in `Rakefile` or `justfile`: the command, its exit code and
+  a summary of its error output are printed, instead of `no tasks found` or `EOF while parsing a value`
+- Grunt: display errors of `Gruntfile.js`, instead of a task named `(no`
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

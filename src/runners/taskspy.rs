@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::common::pyproject::get_uv_tool_path;
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -44,8 +44,7 @@ pub fn install() -> Result<CommandOutput, Report<KeeperError>> {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let json_text = capture_command_output(&invoke_command(), &["--list", "--list-format=json"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
+    let json_text = capture_task_list(&invoke_command(), &["--list", "--list-format=json"])?;
     serde_json::from_str::<TasksPy>(&json_text)
         .map(|tasks_py| {
             tasks_py

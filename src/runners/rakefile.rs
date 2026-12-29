@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -16,9 +16,7 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let rake_output = capture_command_output("rake", &["-AT"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
-    Ok(parse_tasks(&rake_output))
+    Ok(parse_tasks(&capture_task_list("rake", &["-AT"])?))
 }
 
 /// Parse the output of `rake -AT`, e.g. `rake greet[name,greeting]  # Say hi`.

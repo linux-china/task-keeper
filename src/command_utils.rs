@@ -2,6 +2,7 @@ use crate::common::notification::is_notification_enabled;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
+use regex::Regex;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
@@ -788,6 +789,67 @@ pub fn capture_command_output(command_name: &str, args: &[&str]) -> Result<Outpu
     Ok(output)
 }
 
+/// Stdout of a command that lists tasks, or an error with the reason printed by the command if it fails.
+pub fn capture_task_list(command_name: &str, args: &[&str]) -> Result<String, Report<KeeperError>> {
+    let output = capture_command_output(command_name, args)?;
+    ensure_tasks_listed(command_name, args, &output)?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// List tasks from the usage printed by a script of the project, such as `task.sh`.
+///
+/// Such a script often exits with 1 after printing the usage, because no task is given.
+/// So it's a failure only if there is no task in the usage.
+pub fn list_tasks_from_usage<T>(
+    command_name: &str,
+    args: &[&str],
+    parse_tasks: impl FnOnce(&str) -> Vec<T>,
+) -> Result<Vec<T>, Report<KeeperError>> {
+    let output = capture_command_output(command_name, args)?;
+    let tasks = parse_tasks(&String::from_utf8_lossy(&output.stdout));
+    if tasks.is_empty() {
+        ensure_tasks_listed(command_name, args, &output)?;
+    }
+    Ok(tasks)
+}
+
+/// Turn a non-zero exit status into an error with stderr, or stdout if nothing is printed to stderr.
+pub fn ensure_tasks_listed(command_name: &str, args: &[&str], output: &Output) -> Result<(), Report<KeeperError>> {
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = if stderr.trim().is_empty() { String::from_utf8_lossy(&output.stdout) } else { stderr };
+    Err(listing_failed(command_name, args, &output.status, &reason))
+}
+
+/// Error of a command that can't list tasks. The command line is included, because the reason is only a summary.
+pub fn listing_failed(command_name: &str, args: &[&str], status: &ExitStatus, reason: &str) -> Report<KeeperError> {
+    let mut text = describe_command(Command::new(resolve_program(command_name)).args(args));
+    if !status.success() {
+        text.push_str(&format!(", exit code {}", exit_code(status)));
+    }
+    let summary = summarize_output(reason);
+    if !summary.is_empty() {
+        text.push_str(&format!(":\n{}", summary));
+    }
+    KeeperError::FailedToListTasks(text).into_report()
+}
+
+/// First and last lines of the output without blank lines and ANSI escape codes. Both ends are required,
+/// because the reason is at the beginning of most outputs, but at the end of a Python traceback.
+fn summarize_output(output: &str) -> String {
+    const HALF: usize = 5;
+    // some tools print colors even if stderr is not a terminal, such as go-task
+    let output = Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap().replace_all(output, "");
+    let mut lines: Vec<&str> = output.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+    let omitted = format!("... ({} more lines)", lines.len().saturating_sub(HALF * 2));
+    if lines.len() > HALF * 2 {
+        lines.splice(HALF..lines.len() - HALF, [omitted.as_str()]);
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,6 +1141,49 @@ mod tests {
         let mut console = Vec::new();
         assert_eq!(forward(&mut console), (content.clone(), true));
         assert_eq!(console, content.as_bytes());
+    }
+
+    #[test]
+    fn test_summarize_output() {
+        assert_eq!(summarize_output(""), "");
+        assert_eq!(summarize_output("\n  \r\n"), "");
+        assert_eq!(summarize_output("error: a\r\n\n  | ^\n"), "error: a\n  | ^");
+        // output of go-task 3.55.0
+        assert_eq!(summarize_output("  2 | \x1b[33mtasks\x1b[0m\x1b[1m\x1b[30m:\x1b[0m\n"), "  2 | tasks:");
+        let lines = |range: std::ops::RangeInclusive<i32>| range.map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        assert_eq!(summarize_output(&lines(1..=10)), lines(1..=10));
+        assert_eq!(
+            summarize_output(&lines(1..=30)),
+            format!("{}\n... (20 more lines)\n{}", lines(1..=5), lines(26..=30))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_capture_task_list() {
+        let capture = |script: &str| capture_task_list("sh", &["-c", script]).map_err(|err| err.to_string());
+        let error = |script: &str, text: &str| {
+            Err(format!("TK-100503: failed to list tasks by \"sh\" \"-c\" {:?}, exit code {}", script, text))
+        };
+        // warnings are ignored
+        assert_eq!(capture("echo hello; echo warning >&2"), Ok("hello\n".to_owned()));
+        let script = "echo hello; echo bad >&2; exit 3";
+        assert_eq!(capture(script), error(script, "3:\nbad"));
+        let script = "echo bad; exit 3";
+        assert_eq!(capture(script), error(script, "3:\nbad"));
+        assert_eq!(capture("exit 3"), error("exit 3", "3"));
+        assert_eq!(capture("kill -9 $$"), error("kill -9 $$", "137"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_list_tasks_from_usage() {
+        let list = |script: &str| {
+            list_tasks_from_usage("sh", &["-c", script], |text| text.lines().map(str::to_owned).collect::<Vec<_>>())
+        };
+        assert_eq!(list("echo start; exit 1").unwrap(), ["start"]);
+        assert!(list("exit 0").unwrap().is_empty());
+        assert!(list("echo bad >&2; exit 1").unwrap_err().to_string().ends_with("exit code 1:\nbad"));
     }
 
     #[test]

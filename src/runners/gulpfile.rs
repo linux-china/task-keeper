@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -16,8 +16,7 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let jake_tasks_output = capture_command_output("gulp", &["--tasks-simple"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("".to_owned()))?;
+    let jake_tasks_output = capture_task_list("gulp", &["--tasks-simple"])?;
     let tasks: Vec<Task> = jake_tasks_output
         .lines()
         .map(|line| {

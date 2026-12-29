@@ -1,5 +1,5 @@
 use error_stack::Report;
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_command_output, ensure_tasks_listed, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -17,9 +17,14 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let task_list_text =
-        capture_command_output(&get_go_task_command().unwrap(), &["--list-all"])
-            .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
+    let command_name = get_go_task_command().unwrap();
+    let args = ["--list-all"];
+    let output = capture_command_output(&command_name, &args)?;
+    let task_list_text = String::from_utf8_lossy(&output.stdout);
+    // the exit code is 1 if there is no task, or all tasks are internal
+    if !task_list_text.contains("task: No tasks available") {
+        ensure_tasks_listed(&command_name, &args, &output)?;
+    }
     Ok(parse_tasks(&task_list_text))
 }
 

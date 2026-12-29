@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -44,8 +44,7 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .find(|path| path.exists())
         .map(|path| path.to_str().unwrap_or("").to_owned())
         .unwrap_or("".to_owned());
-    let json_text = capture_command_output("argc", &["--argc-export", &argc_file])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
+    let json_text = capture_task_list("argc", &["--argc-export", &argc_file])?;
     serde_json::from_str::<ArgcfileJson>(&json_text)
         .map(|argc_file_json| {
             let mut tasks: Vec<Task> = vec![];

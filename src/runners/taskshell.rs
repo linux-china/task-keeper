@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{list_tasks_from_usage, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -17,8 +17,8 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     if !declares_commands(&String::from_utf8_lossy(&script)) {
         return Ok(vec![]);
     }
-    capture_command_output("./task.sh", &[])
-        .map(|output| parse_tasks(&String::from_utf8_lossy(&output.stdout)))
+    // the script created by `tk --init shell` exits with 1
+    list_tasks_from_usage("./task.sh", &[], parse_tasks)
 }
 
 /// Check if the script has `commands:` outside of comment lines.

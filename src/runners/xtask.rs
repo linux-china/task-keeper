@@ -1,4 +1,4 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{list_tasks_from_usage, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -12,9 +12,11 @@ pub fn is_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let tasks_text = capture_command_output("cargo", &["-q", "xtask", "--help"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("".to_owned()))?;
-    let tasks: Vec<Task> = BufReader::new(tasks_text.as_bytes())
+    list_tasks_from_usage("cargo", &["-q", "xtask", "--help"], parse_tasks)
+}
+
+fn parse_tasks(tasks_text: &str) -> Vec<Task> {
+    BufReader::new(tasks_text.as_bytes())
         .lines()
         .filter(|line| line.is_ok() && line.as_ref().unwrap().starts_with("  "))
         .map(|line| line.unwrap().trim().to_string())
@@ -31,8 +33,7 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
                 task!(line, "xtask")
             }
         })
-        .collect::<Vec<Task>>();
-    Ok(tasks)
+        .collect()
 }
 
 pub fn run_task(

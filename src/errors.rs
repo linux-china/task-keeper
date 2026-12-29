@@ -18,6 +18,9 @@ pub enum KeeperError {
     #[error("TK-100502: task {0} failed with exit code {1}")]
     TaskFailed(String, i32),
 
+    #[error("TK-100503: failed to list tasks by {0}")]
+    FailedToListTasks(String),
+
     #[error("TK-201001: failed to parse Makefile: {0}")]
     InvalidMakefile(String),
 

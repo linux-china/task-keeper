@@ -1,4 +1,6 @@
-use crate::command_utils::{capture_command_output, run_command, CommandOutput};
+use crate::command_utils::{
+    capture_command_output, capture_task_list, ensure_tasks_listed, run_command, CommandOutput,
+};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -31,8 +33,9 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     if which::which("mmake").is_ok() {
         return list_tasks_by_mmake();
     }
-    let makefile_meta_text = capture_command_output("make", &["-pRrq"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("".to_owned()))?;
+    let args = ["-pRrq"];
+    let output = capture_command_output("make", &args)?;
+    let makefile_meta_text = String::from_utf8_lossy(&output.stdout);
     let re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*:.*").unwrap();
 
     let tasks: Vec<Task> = BufReader::new(makefile_meta_text.as_bytes())
@@ -42,12 +45,16 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .filter(|task_name| task_name != "Makefile")
         .map(|task_name| task!(task_name, "make"))
         .collect();
+    // the exit code is 1 if the default target is not up to date, and targets are printed even if it's 2,
+    // such as for a missing prerequisite
+    if tasks.is_empty() && output.status.code() != Some(1) {
+        ensure_tasks_listed("make", &args, &output)?;
+    }
     Ok(tasks)
 }
 
 fn list_tasks_by_mmake() -> Result<Vec<Task>, Report<KeeperError>> {
-    let makefile_meta_text = capture_command_output("mmake", &["help"])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("".to_owned()))?;
+    let makefile_meta_text = capture_task_list("mmake", &["help"])?;
     let re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*.*").unwrap();
     let tasks: Vec<Task> = BufReader::new(makefile_meta_text.as_bytes())
         .lines()
