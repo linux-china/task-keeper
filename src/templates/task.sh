@@ -3,9 +3,12 @@
 # https://gist.github.com/mohanpedala/1e2ff5661761d3abd0385e8223e16425
 set -eo pipefail
 
-# load env vars from .env file
-if [ -f .env ]; then
-  export "$(< .env sed 's/#.*//g' | xargs)"
+# load env vars from .env file as shell code, and values with spaces should be quoted: NAME="hello world"
+# .env file with encrypted values is skipped, because it is decrypted and loaded by tk
+if [ -f .env ] && ! grep -qE "^[^#]*=[\"']?encrypted:" .env; then
+  set -a
+  . ./.env
+  set +a
 fi
 
 function help() {

@@ -2,7 +2,6 @@ use crate::command_utils::{capture_command_output, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use std::io::{BufRead, BufReader};
 use error_stack::Report;
 
 pub fn is_available() -> bool {
@@ -12,20 +11,19 @@ pub fn is_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let makefile_meta_text = capture_command_output("./task.sh", &[])
-        .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
-    let tasks: Vec<Task> = BufReader::new(makefile_meta_text.as_bytes())
+    capture_command_output("./task.sh", &[])
+        .map(|output| parse_tasks(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Parse task names from the help text: `commands: start, stop` or `commands: start stop`.
+fn parse_tasks(help_text: &str) -> Vec<Task> {
+    help_text
         .lines()
-        .filter(|line| line.is_ok() && line.as_ref().unwrap().starts_with("commands:"))
-        .map(|line| line.unwrap()[9..].to_owned())
-        .flat_map(|line| {
-            line.split_whitespace()
-                .into_iter()
-                .map(|task_name| task!(task_name, "shell"))
-                .collect::<Vec<Task>>()
-        })
-        .collect::<Vec<Task>>();
-    Ok(tasks)
+        .filter_map(|line| line.strip_prefix("commands:"))
+        .flat_map(|names| names.split(|c: char| c == ',' || c.is_whitespace()))
+        .filter(|name| !name.is_empty())
+        .map(|name| task!(name, "shell"))
+        .collect()
 }
 
 pub fn run_task(
@@ -50,6 +48,51 @@ mod tests {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
         }
+    }
+
+    #[test]
+    fn test_parse_tasks() {
+        let names = |text: &str| -> Vec<String> {
+            parse_tasks(text).into_iter().map(|task| task.name).collect()
+        };
+        assert_eq!(names("task <command>\n\ncommands: start, stop\n"), ["start", "stop"]);
+        assert_eq!(names("commands: start stop"), ["start", "stop"]);
+        assert_eq!(names("commands:start,stop ,\tdb:migrate,\r\n"), ["start", "stop", "db:migrate"]);
+        assert!(names("commands:\n").is_empty());
+        assert!(names("usage: start, stop\n").is_empty());
+    }
+
+    /// Tasks and env vars of the template for `tk --init shell`.
+    #[test]
+    #[cfg(unix)]
+    fn test_template() {
+        let run = |env_text: &str, args: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            // print env vars from the `start` task
+            let script = include_str!("../templates/task.sh")
+                .replace("echo \"starting...\"", "sh -c 'echo \"[$TK_SH_A][$TK_SH_B]\"'");
+            std::fs::write(dir.path().join("task.sh"), script).unwrap();
+            std::fs::write(dir.path().join(".env"), env_text).unwrap();
+            let output = std::process::Command::new("bash")
+                .arg("task.sh")
+                .args(args)
+                .env("TK_SH_A", "from tk")
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for env_text in ["", "# comment only\n", "TK_SH_A=1\nTK_SH_B=2\n"] {
+            let names: Vec<String> = parse_tasks(&run(env_text, &[])).into_iter().map(|task| task.name).collect();
+            assert_eq!(names, ["start", "stop"], "{env_text}");
+        }
+        assert_eq!(run("TK_SH_A=1\nTK_SH_B=2\n", &["start"]), "[1][2]\n");
+        assert_eq!(run("# comment\nTK_SH_A=\"x  #y\" # z\n\nTK_SH_B='$b'", &["start"]), "[x  #y][$b]\n");
+        // values decrypted by tk are not overwritten by the encrypted ones
+        for env_text in ["TK_SH_A=encrypted:BAHd==\n", "# comment\nTK_SH_B=2\nTK_SH_A=\"encrypted:BAHd==\"\n"] {
+            assert_eq!(run(env_text, &["start"]), "[from tk][]\n", "{env_text}");
+        }
+        assert_eq!(run("# TK_SH_A=encrypted:BAHd==\nTK_SH_B=2\n", &["start"]), "[from tk][2]\n");
     }
 
     #[test]
