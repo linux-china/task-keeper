@@ -195,27 +195,20 @@ fn get_command_args(configuration: &Configuration) -> Result<Vec<String>, Report
         "cargo" => configuration.cargo_full_args(),
         "maven" | "gradle" => configuration.tasks.clone().unwrap_or_default(),
         "maven-run" => {
-            if let Some(args) = &configuration.args {
-                let args_text = args.join(" ");
-                vec![
-                    "compile".to_owned(),
-                    "exec:java".to_owned(),
-                    format!(
-                        "-Dexec.mainClass={}",
-                        configuration.main_class.clone().unwrap_or_default()
-                    ),
-                    format!("-Dexec.args='{}'", args_text),
-                ]
-            } else {
-                vec![
-                    "compile".to_owned(),
-                    "exec:java".to_owned(),
-                    format!(
-                        "-Dexec.mainClass={}",
-                        configuration.main_class.clone().unwrap_or_default()
-                    ),
-                ]
+            let mut args = vec![
+                "compile".to_owned(),
+                "exec:java".to_owned(),
+                format!(
+                    "-Dexec.mainClass={}",
+                    configuration.main_class.clone().unwrap_or_default()
+                ),
+            ];
+            if let Some(program_args) = configuration.args.as_ref().filter(|args| !args.is_empty()) {
+                let program_args: Vec<String> =
+                    program_args.iter().map(|arg| quote_exec_arg(arg)).collect();
+                args.push(format!("-Dexec.args={}", program_args.join(" ")));
             }
+            args
         }
         "docker-run" => {
             if let Some(run_options_text) = &configuration.run_options {
@@ -243,12 +236,14 @@ fn get_command_args(configuration: &Configuration) -> Result<Vec<String>, Report
             args
         }
         "fastapi" => {
-            let module_and_app = format!(
-                "{}{}",
-                &configuration.module.clone().unwrap_or("".to_owned()),
-                &configuration.application.clone().unwrap_or("".to_owned())
-            );
-            let mut args = vec!["-m".to_owned(), "unicorn".to_owned(), module_and_app];
+            // uvicorn requires `module:application`, such as `main:app`
+            let module_and_app = [&configuration.module, &configuration.application]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(":");
+            let mut args = vec!["-m".to_owned(), "uvicorn".to_owned(), module_and_app];
             args.extend(configuration.arguments.clone().unwrap_or_default());
             args
         }
@@ -285,6 +280,16 @@ fn get_command_args(configuration: &Configuration) -> Result<Vec<String>, Report
     Ok(args)
 }
 
+/// Quote an argument in `exec.args` if necessary. It's not parsed by shell, but by exec-maven-plugin:
+/// arguments are separated by spaces, both kinds of quotes are supported, and backslash is literal.
+fn quote_exec_arg(arg: &str) -> String {
+    if arg.contains(|c: char| c.is_whitespace() || c == '\'' || c == '"') {
+        format!("'{}'", arg.replace('\'', r#"'"'"'"#))
+    } else {
+        arg.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +320,45 @@ mod tests {
         );
         let error = get_args(Some("--rm -e \"A=b c")).unwrap_err();
         assert!(error.to_string().contains("redis"), "{}", error);
+    }
+
+    #[test]
+    fn test_maven_run_args() {
+        let get_args = |args: Option<&[&str]>| {
+            get_command_args(&Configuration {
+                type_value: "maven-run".to_owned(),
+                main_class: Some("demo.Main".to_owned()),
+                args: args.map(|args| args.iter().map(|arg| arg.to_string()).collect()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let command = ["compile", "exec:java", "-Dexec.mainClass=demo.Main"];
+        assert_eq!(get_args(None), command);
+        assert_eq!(get_args(Some(&[])), command);
+        // no quotes around all arguments, otherwise they are a single argument
+        assert_eq!(get_args(Some(&["a", "b", "c"]))[3], "-Dexec.args=a b c");
+        assert_eq!(
+            get_args(Some(&["a b", r"C:\dir\", "it's", r#"say "hi""#]))[3],
+            r#"-Dexec.args='a b' C:\dir\ 'it'"'"'s' 'say "hi"'"#
+        );
+    }
+
+    #[test]
+    fn test_fastapi_args() {
+        let get_args = |module: Option<&str>, application: Option<&str>| {
+            get_command_args(&Configuration {
+                type_value: "fastapi".to_owned(),
+                module: module.map(str::to_owned),
+                application: application.map(str::to_owned),
+                arguments: Some(vec!["--reload".to_owned()]),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let command = ["-m", "uvicorn", "main:app", "--reload"];
+        assert_eq!(get_args(Some("main"), Some("app")), command);
+        assert_eq!(get_args(Some("main:app"), None), command);
     }
 
     #[test]
