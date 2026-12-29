@@ -19,7 +19,8 @@ pub fn init_env() {
     for (key, value) in sdkman_map.iter() {
         let candidate_home_name = format!("{}_HOME", key.to_uppercase());
         let candidate_home_path = candidates_home.join(key).join(value);
-        if candidate_home_path.exists() {
+        // without version, the path is the directory of all versions
+        if !value.is_empty() && candidate_home_path.exists() {
             // set candidate home env variable
             unsafe {
                 env::set_var(&candidate_home_name, &candidate_home_path.to_string_lossy().to_string());

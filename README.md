@@ -395,6 +395,10 @@ ignored.
 
 Task Keeper will detect a version configuration file and adjust the environment variables to run tasks.
 
+Versions are compared by parts, and the `v` prefix is optional: `20.1` matches `20.1.0`, but not `20.10.0`.
+If several installed versions match, the latest one is used, and pre-releases are used only if there is no other one.
+If the version is not found, and the default one in `PATH` doesn't match either, a warning is printed, and tasks run with the default one.
+
 ### Python
 
 `.python-version` is used for version management for [pyenv](https://github.com/pyenv/pyenv).

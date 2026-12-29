@@ -1,4 +1,5 @@
 use crate::polyglot::PATH_SEPARATOR;
+use crate::polyglot::sdk::{find_installed, get_command_version, read_version_file, warn_not_found};
 use std::env;
 use std::path::Path;
 use std::path::PathBuf;
@@ -9,24 +10,21 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
-pub fn get_default_version() -> std::io::Result<String> {
-    std::fs::read_to_string(".python-version").map(|text| text.trim().to_string())
+pub fn get_default_version() -> Option<String> {
+    read_version_file(".python-version")
 }
 
 pub fn find_sdk_home() -> Option<PathBuf> {
-    if let Ok(text) = get_default_version() {
+    if let Some(python_version) = get_default_version() {
         #[cfg(windows)]
         let home_dir = dirs_sys::known_folder_profile().unwrap();
         #[cfg(not(windows))]
         let home_dir = dirs_sys::home_dir().unwrap();
-        let python_version = text.trim();
         // find python from uv
         if let Some(python_versions_dir) = uv_python_dir(&home_dir) {
-            if python_versions_dir.exists() {
-                let prefix = format!("cpython-{}", python_version);
-                if let Some(path) = find_sub_directory(&python_versions_dir, &prefix) {
-                    return Some(path);
-                }
+            let installed = find_installed(&python_versions_dir, &python_version, uv_version);
+            if let Some(path) = installed.into_iter().next() {
+                return Some(path);
             }
         }
         // find python from pyenv, or pyenv-win on Windows
@@ -35,12 +33,22 @@ pub fn find_sdk_home() -> Option<PathBuf> {
         } else {
             home_dir.join(".pyenv")
         };
-        let python_home = pyenv_root.join("versions").join(python_version);
+        let pyenv_versions_dir = pyenv_root.join("versions");
+        // it could be the name of a virtualenv, such as `3.11.9/envs/demo`
+        let python_home = pyenv_versions_dir.join(&python_version);
         if python_home.exists() {
             return Some(python_home);
         }
+        return find_installed(&pyenv_versions_dir, &python_version, |name| Some(name))
+            .into_iter()
+            .next();
     }
     None
+}
+
+/// Version in a directory name of uv: `3.13.2` for `cpython-3.13.2-linux-x86_64-gnu`
+fn uv_version(name: &str) -> Option<&str> {
+    name.strip_prefix("cpython-")?.split('-').next()
 }
 
 /// uv's managed Python install directory: `%APPDATA%\uv\python` on Windows, `~/.local/share/uv/python` elsewhere
@@ -62,6 +70,11 @@ pub fn init_env() {
     {
         if let Some(python_home) = find_sdk_home() {
             reset_python_home(&python_home);
+        } else if let Some(python_version) = get_default_version() {
+            // `python3` could be a stub of Microsoft Store on Windows
+            let command_name = if cfg!(windows) { "python" } else { "python3" };
+            let default_version = get_command_version(command_name, "--version", "Python ");
+            warn_not_found("Python", &python_version, default_version);
         }
     }
 }
@@ -84,25 +97,9 @@ fn reset_python_home(python_home_path: &PathBuf) {
     }
 }
 
-pub fn find_sub_directory(dir: &Path, prefix: &str) -> Option<PathBuf> {
-    if let Ok(paths) = std::fs::read_dir(dir) {
-        for path in paths {
-            if let Ok(sub_dir) = path {
-                if let Some(file_name) = sub_dir.file_name().to_str() {
-                    if file_name.starts_with(prefix) {
-                        return Some(sub_dir.path());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dirs::home_dir;
 
     #[test]
     fn test_init_env() {
@@ -111,15 +108,20 @@ mod tests {
     }
 
     #[test]
-    fn test_find_sub_directory() {
-        let home_dir = home_dir().unwrap();
-        let python_versions_dir = home_dir
-            .join(".local")
-            .join("share")
-            .join("uv")
-            .join("python");
-        let prefix = "cpython-3.11.9";
-        let path = find_sub_directory(&python_versions_dir, prefix).unwrap();
-        println!("path: {:?}", path);
+    fn test_find_uv_python() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in ["3.11.9", "3.11.10", "3.13", "3.13.2", "3.13.2+freethreaded", "3.15.0a2"] {
+            let name = format!("cpython-{}-linux-x86_64-gnu", version);
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let find = |required: &str| {
+            let path = find_installed(dir.path(), required, uv_version).into_iter().next()?;
+            uv_version(path.file_name()?.to_str()?).map(str::to_owned)
+        };
+        assert_eq!(find("3.11").as_deref(), Some("3.11.10"));
+        assert_eq!(find("3.11.1"), None);
+        assert_eq!(find("3.13").as_deref(), Some("3.13.2"));
+        assert_eq!(find("3").as_deref(), Some("3.13.2"));
+        assert_eq!(find("3.15").as_deref(), Some("3.15.0a2"));
     }
 }

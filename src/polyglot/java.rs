@@ -1,6 +1,7 @@
 use std::env;
 use std::path::PathBuf;
 use crate::polyglot::PATH_SEPARATOR;
+use crate::polyglot::sdk::{find_installed, get_command_version, read_version_file, warn_not_found};
 
 pub fn is_available() -> bool {
     let current_dir = env::current_dir().unwrap();
@@ -11,12 +12,24 @@ pub fn is_available() -> bool {
         || current_dir.join("build.gradle").exists()
 }
 
-pub fn get_default_version() -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(".java-version") {
-        return Some(text.trim().to_string());
+/// JDK version in `.java-version` or `.sdkmanrc`
+fn get_required_version() -> Option<String> {
+    if let Some(version) = read_version_file(".java-version") {
+        // `1.8` is Java 8, and used by jenv
+        return Some(version.strip_prefix("1.").unwrap_or(&version).to_string());
     } else if let Ok(text) = std::fs::read_to_string(".sdkmanrc") {
         let map = java_properties::read(text.as_bytes()).unwrap();
-        return map.get("java").map(|version| version.to_string());
+        return map
+            .get("java")
+            .filter(|version| !version.is_empty())
+            .map(|version| version.to_string());
+    }
+    None
+}
+
+pub fn get_default_version() -> Option<String> {
+    if let Some(version) = get_required_version() {
+        return Some(version);
     } else if let Ok(xml) = std::fs::read_to_string("pom.xml") {
         return extract_java_version_from_pom(&xml);
     } else if let Ok(code) = std::fs::read_to_string("build.gradle.kts") {
@@ -66,17 +79,10 @@ pub fn find_sdk_home() -> Option<PathBuf> {
                 dir.join(".sdkman").join("candidates").join("java")
             })
             .filter(|dir| dir.exists()) {
-            if let Ok(paths) = std::fs::read_dir(java_candidates_home) {
-                for path in paths {
-                    if let Ok(path) = path {
-                        if let Some(name) = path.file_name().to_str() {
-                            if name.starts_with(java_version) {
-                                return Some(path.path());
-                            }
-                        }
-                    }
-                }
-            }
+            // directory name is `<version>-<vendor>`
+            return find_installed(&java_candidates_home, java_version, |name| name.split('-').next())
+                .into_iter()
+                .next();
         }
     }
     None
@@ -85,7 +91,23 @@ pub fn find_sdk_home() -> Option<PathBuf> {
 pub fn init_env() {
     if let Some(java_home) = find_sdk_home() {
         reset_java_home(&java_home);
+    } else if let Some(java_version) = get_required_version() {
+        // no warning for pom.xml and build.gradle: newer JDKs can compile for the version in them
+        warn_not_found("JDK", &java_version, get_system_version());
     }
+}
+
+/// Version of the JDK used by Maven and Gradle: `JAVA_HOME` first, then `java` in PATH
+fn get_system_version() -> Option<String> {
+    let java = match env::var("JAVA_HOME") {
+        Ok(java_home) if !java_home.is_empty() => {
+            PathBuf::from(java_home).join("bin").join("java").to_string_lossy().to_string()
+        }
+        _ => "java".to_owned(),
+    };
+    let version = get_command_version(&java, "-version", "version \"")?;
+    // Java 8 is `1.8.0_392`
+    Some(version.strip_prefix("1.").unwrap_or(&version).to_string())
 }
 
 fn reset_java_home(java_home_path: &PathBuf) {

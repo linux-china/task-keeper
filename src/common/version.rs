@@ -17,19 +17,19 @@ pub fn get_wrapper_version(wrapper_properties: &str, name: &str) -> Option<Strin
 /// Whether `version` is older than `release`, which is a final release such as `9.9.4`.
 /// Versions are compared by number, and a pre-release is older than its final release: `9.9.4-rc-1` < `9.9.4`.
 pub fn is_older(version: &str, release: &str) -> bool {
-    let (numbers, pre_release) = split_version(version);
+    let (numbers, qualifier) = split_version(version);
     let (release_numbers, _) = split_version(release);
-    numbers < release_numbers || (numbers == release_numbers && pre_release)
+    numbers < release_numbers || (numbers == release_numbers && !qualifier.is_empty())
 }
 
 /// Whether it's a pre-release or development version, such as `0.16.0-dev-4736`
 pub fn is_pre_release(version: &str) -> bool {
-    split_version(version).1
+    !split_version(version).1.is_empty()
 }
 
 /// Numbers of the version without trailing zeros, because `9.9` and `9.9.0` are the same,
-/// and whether a pre-release qualifier follows them.
-fn split_version(version: &str) -> (Vec<u64>, bool) {
+/// and the qualifier after them, which is empty for a final release.
+pub fn split_version(version: &str) -> (Vec<u64>, &str) {
     let end = version
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(version.len());
@@ -40,7 +40,7 @@ fn split_version(version: &str) -> (Vec<u64>, bool) {
     while numbers.last() == Some(&0) {
         numbers.pop();
     }
-    (numbers, end < version.len())
+    (numbers, &version[end..])
 }
 
 #[cfg(test)]

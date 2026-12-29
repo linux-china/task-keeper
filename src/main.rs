@@ -839,7 +839,7 @@ fn diagnose() {
             );
         }
     }
-    if polyglot::java::is_available() {
+    if polyglot::java::get_default_version().is_some() {
         if polyglot::java::find_sdk_home().is_none() {
             problems_count += 1;
             println!(
@@ -848,13 +848,13 @@ fn diagnose() {
             );
         }
     }
-    if polyglot::node::is_available() {
+    if let Some(node_version) = polyglot::node::get_default_version() {
         if polyglot::node::find_sdk_home().is_none() {
             problems_count += 1;
             println!(
                 "{} .node-version found, but the Node.js({}) not installed!",
                 "Warning:".bold().yellow(),
-                polyglot::node::get_default_version().unwrap()
+                node_version
             );
         }
     }

@@ -1,4 +1,7 @@
 use crate::polyglot::PATH_SEPARATOR;
+use crate::polyglot::sdk::{
+    find_installed, get_command_version, read_version_file, strip_v, warn_not_found,
+};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -10,20 +13,17 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
-pub fn get_default_version() -> std::io::Result<String> {
-    std::fs::read_to_string(".node-version").map(|text| text.trim().to_string())
+pub fn get_default_version() -> Option<String> {
+    read_version_file(".node-version")
 }
 
 pub fn find_sdk_home() -> Option<PathBuf> {
-    if let Ok(text) = get_default_version() {
-        let node_version = text.trim();
-        for (candidates_path, sub_dir) in node_candidates_paths() {
-            if let Some(node_home) = find_node_home(node_version, &candidates_path, sub_dir) {
-                return Some(node_home);
-            }
-        }
-    }
-    None
+    let node_version = get_default_version()?;
+    node_candidates_paths()
+        .into_iter()
+        .find_map(|(candidates_path, sub_dir)| {
+            find_node_home(&node_version, &candidates_path, sub_dir)
+        })
 }
 
 /// Directories that contain installed Node.js versions, with the sub directory of node home in each version directory.
@@ -82,6 +82,9 @@ fn node_candidates_paths() -> Vec<(PathBuf, Option<&'static str>)> {
 pub fn init_env() {
     if let Some(node_home) = find_sdk_home() {
         reset_node_home(&node_home);
+    } else if let Some(node_version) = get_default_version() {
+        let default_version = get_command_version("node", "--version", "v");
+        warn_not_found("Node.js", &node_version, default_version);
     }
 }
 
@@ -90,23 +93,13 @@ fn find_node_home(
     node_candidates_home: &Path,
     sub_dir: Option<&str>,
 ) -> Option<PathBuf> {
-    if let Ok(paths) = std::fs::read_dir(node_candidates_home) {
-        for path in paths.flatten() {
-            if let Some(file_name) = path.file_name().to_str() {
-                let real_node_version = file_name.strip_prefix('v').unwrap_or(file_name);
-                if real_node_version.starts_with(node_version) {
-                    let node_home = match sub_dir {
-                        Some(sub_dir) => path.path().join(sub_dir),
-                        None => path.path(),
-                    };
-                    if node_bin_path(&node_home).join(NODE_EXECUTABLE).is_file() {
-                        return Some(node_home);
-                    }
-                }
-            }
-        }
-    }
-    None
+    find_installed(node_candidates_home, node_version, |name| Some(strip_v(name)))
+        .into_iter()
+        .map(|path| match sub_dir {
+            Some(sub_dir) => path.join(sub_dir),
+            None => path,
+        })
+        .find(|node_home| node_bin_path(node_home).join(NODE_EXECUTABLE).is_file())
 }
 
 /// Node.js binaries are in `bin/` on Unix, but directly in node home on Windows.

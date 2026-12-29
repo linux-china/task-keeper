@@ -3,6 +3,7 @@ pub mod node;
 pub mod python;
 pub mod sdkman;
 pub mod ruby;
+mod sdk;
 
 cfg_if::cfg_if! {
     if #[cfg(target_os = "windows")] {
