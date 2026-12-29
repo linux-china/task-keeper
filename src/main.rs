@@ -7,7 +7,6 @@ use crate::polyglot::PATH_SEPARATOR;
 use crate::runners::justfile::init_justfile;
 use crate::runners::RUNNERS;
 use colored::Colorize;
-use dotenvx_rs::dotenvx;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::env;
@@ -18,6 +17,7 @@ use std::path::Path;
 mod app;
 mod command_utils;
 mod common;
+mod dotenv;
 mod errors;
 mod keeper;
 mod managers;
@@ -166,7 +166,7 @@ fn main() {
     if matches.contains_id("tasks") {
         // load .env for tasks
         if !no_dotenv {
-            load_env();
+            dotenv::load_env(&[".flaskenv"]);
         }
         // `TK_TASK_ID` may be set by .env
         init_notification();
@@ -915,16 +915,6 @@ fn format_description(description: &str) -> String {
         short_desc.push_str(" ...");
     }
     short_desc
-}
-
-fn load_env() {
-    dotenvx::dotenv().ok();
-    if env::current_dir().unwrap().join(".flaskenv").exists() {
-        dotenvx::from_filename(".flaskenv").ok();
-    }
-    if let Ok(node_env) = env::var("NODE_ENV") {
-        dotenvx::from_filename(format!(".env.{}", node_env)).ok();
-    }
 }
 
 #[cfg(unix)]

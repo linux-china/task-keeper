@@ -26,6 +26,11 @@
   functions of `Taskfile.ts` and Amberfile, instead of ignoring them. They are refused with an error if it's impossible, such
   as for the command line `a | b`
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
+- **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
+  `.env` has `PORT=8000`, and secrets from CI are kept. Variables such as `PATH` can't be changed by `.env` any more. `sq` and
+  `task.sh` created by `tk --init shell` are changed too, but an existing `task.sh` should be updated by yourself
+- `.env.{profile}` overrides `.env` instead of replacing it: with `NODE_ENV=production`, variables in `.env` only were missing
+  if `.env.production` exists. `APP_ENV`, `SPRING_PROFILES_ACTIVE` etc. can be set in `.env` too, not only `NODE_ENV`
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

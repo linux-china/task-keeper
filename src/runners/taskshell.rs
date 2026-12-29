@@ -120,8 +120,10 @@ mod tests {
             let names: Vec<String> = parse_tasks(&run(env_text, &[])).into_iter().map(|task| task.name).collect();
             assert_eq!(names, ["start", "stop"], "{env_text}");
         }
-        assert_eq!(run("TK_SH_A=1\nTK_SH_B=2\n", &["start"]), "[1][2]\n");
-        assert_eq!(run("# comment\nTK_SH_A=\"x  #y\" # z\n\nTK_SH_B='$b'", &["start"]), "[x  #y][$b]\n");
+        // variables that are already set are not overwritten
+        assert_eq!(run("TK_SH_A=1\nTK_SH_B=2\n", &["start"]), "[from tk][2]\n");
+        assert_eq!(run("# comment\nTK_SH_B=\"x  #y\" # z\n", &["start"]), "[from tk][x  #y]\n");
+        assert_eq!(run("# comment\n\nTK_SH_B='$b'", &["start"]), "[from tk][$b]\n");
         // values decrypted by tk are not overwritten by the encrypted ones
         for env_text in ["TK_SH_A=encrypted:BAHd==\n", "# comment\nTK_SH_B=2\nTK_SH_A=\"encrypted:BAHd==\"\n"] {
             assert_eq!(run(env_text, &["start"]), "[from tk][]\n", "{env_text}");

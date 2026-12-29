@@ -128,6 +128,20 @@ command type support now:
 
 For details, please refer https://www.jetbrains.com/help/fleet/run-configs.html
 
+# .env files
+
+`tk` loads the following files to run tasks, and a file overrides the ones before it. `sq` does the same, except for `.flaskenv`.
+
+1. `.env`
+2. `.flaskenv`: in the current directory only
+3. `.env.{profile}`: such as `.env.production` for `NODE_ENV=production`
+
+`.env` and `.env.{profile}` are searched from the current directory to the root directory. The profile is given by `NODE_ENV`,
+`RUN_ENV`, `APP_ENV`, `SPRING_PROFILES_ACTIVE`, `MISE_ENV`, `STELA_ENV` or `SECRETSPEC_PROFILE`, and they can be set in `.env` too.
+
+Environment variables that are already set are never overridden: `PORT=9000 tk start` works even if `.env` has `PORT=8000`,
+and secrets from CI are kept. It also means that `PATH` in `.env` is ignored.
+
 # Language version detection and PATH
 
 Task Keeper uses `.java-version`, `.node-version`, `.python-version`  files to detect a language version and bound with

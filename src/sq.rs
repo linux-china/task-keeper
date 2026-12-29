@@ -8,6 +8,9 @@ use std::io;
 use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+
+mod dotenv;
+
 /// version from Cargo.toml, same as tk because sq is released with task-keeper
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -91,7 +94,7 @@ fn get_snippets_file() -> PathBuf {
 }
 
 pub fn run_snippet(args: &[&str]) {
-    dotenvx_rs::dotenv().ok();
+    dotenv::load_env(&[]);
     let snippet_file = get_snippets_file();
     let just_args = build_run_args(snippet_file.to_str().unwrap(), &args[1..]);
     unsafe {
