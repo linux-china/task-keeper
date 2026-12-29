@@ -23,27 +23,36 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .map(|dir| dir.join("queries.sql"))
         .and_then(std::fs::read_to_string)
         .change_context(KeeperError::InvalidQueriesSQL)?;
+    Ok(parse_tasks(&queries_sql_text))
+}
+
+/// 语句块类型，对应 `-- QUERY <name>`、`-- EXEC <name>`、`-- MIGRATE <name>`
+const STATEMENT_TYPES: [&str; 3] = ["QUERY", "EXEC", "MIGRATE"];
+
+/// 将 `queries.sql` 内容按语句头拆分为任务，每个语句头都是新语句块的起点。
+/// 没有名称的语句头以及首个语句头之前的 SQL 无法按名称执行，直接忽略，不会并入其他任务
+fn parse_tasks(queries_sql_text: &str) -> Vec<Task> {
     let mut tasks: Vec<Task> = vec![];
-    let mut sentence_lines: Vec<&str> = vec![];
-    queries_sql_text.lines().for_each(|line| {
-        if line.starts_with("--") {
-            if line.starts_with("-- QUERY") {
-                if !sentence_lines.is_empty() {
-                    tasks.push(create_task(&sentence_lines));
+    let mut current: Option<(&str, Vec<&str>)> = None;
+    for line in queries_sql_text.lines() {
+        if let Some(comment) = line.strip_prefix("--") {
+            let mut words = comment.split_whitespace();
+            if words.next().is_some_and(|word| STATEMENT_TYPES.contains(&word)) {
+                if let Some((name, sql_lines)) = current.take() {
+                    tasks.push(create_task(name, &sql_lines));
                 }
-                sentence_lines.clear();
-                sentence_lines.push(line);
+                current = words.next().map(|name| (name, vec![]));
             }
-        } else {
-            if !line.is_empty() {
-                sentence_lines.push(line);
+        } else if !line.is_empty() {
+            if let Some((_, sql_lines)) = current.as_mut() {
+                sql_lines.push(line);
             }
         }
-    });
-    if !sentence_lines.is_empty() {
-        tasks.push(create_task(&sentence_lines));
     }
-    Ok(tasks)
+    if let Some((name, sql_lines)) = current {
+        tasks.push(create_task(name, &sql_lines));
+    }
+    tasks
 }
 
 fn get_dsn_url() -> Option<String> {
@@ -60,17 +69,8 @@ fn get_dsn_url() -> Option<String> {
     }
 }
 
-fn create_task(sentence_lines: &[&str]) -> Task {
-    let task_name = sentence_lines[0]
-        .split_whitespace()
-        .nth(2)
-        .unwrap()
-        .to_string();
-    let task_sql = sentence_lines[1..]
-        .join("\n")
-        .trim_start_matches("-- ")
-        .to_string();
-    task!(task_name, "usql", "", "", Some(task_sql))
+fn create_task(task_name: &str, sql_lines: &[&str]) -> Task {
+    task!(task_name, "usql", "", "", Some(sql_lines.join("\n")))
 }
 
 /// 提取 SQL 中的 `:xx` 形式的参数名称
@@ -165,6 +165,83 @@ mod tests {
             println!("{:?}", tasks);
         }
     }
+
+    /// 解析并返回 (任务名, SQL) 列表，便于断言
+    fn parse_to_pairs(text: &str) -> Vec<(String, String)> {
+        parse_tasks(text)
+            .into_iter()
+            .map(|task| (task.name, task.code_block.unwrap()))
+            .collect()
+    }
+
+    fn pair(name: &str, sql: &str) -> (String, String) {
+        (name.to_string(), sql.to_string())
+    }
+
+    #[test]
+    fn test_parse_statement_types() {
+        // EXEC/MIGRATE 必须是独立任务，不能并入上一个 QUERY
+        let text = r#"-- DSN_URL=sqlite://x
+
+-- QUERY all_users
+SELECT * FROM users;
+
+-- EXEC delete_all
+DELETE FROM users;
+
+-- MIGRATE add_email
+ALTER TABLE users
+  ADD COLUMN email TEXT;
+
+-- QUERY get_user :one
+SELECT * FROM users WHERE id = 1;
+"#;
+        assert_eq!(
+            parse_to_pairs(text),
+            vec![
+                pair("all_users", "SELECT * FROM users;"),
+                pair("delete_all", "DELETE FROM users;"),
+                pair("add_email", "ALTER TABLE users\n  ADD COLUMN email TEXT;"),
+                pair("get_user", "SELECT * FROM users WHERE id = 1;"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_ordinary_comments() {
+        // 普通注释不会拆分语句，关键字必须完整匹配
+        let text = r#"-- QUERY active_users
+-- only active users
+SELECT * FROM users
+-- EXECUTE is not a statement type
+WHERE active = 1;
+"#;
+        assert_eq!(
+            parse_to_pairs(text),
+            vec![pair("active_users", "SELECT * FROM users\nWHERE active = 1;")]
+        );
+    }
+
+    #[test]
+    fn test_parse_statements_without_name() {
+        // 首个语句头之前的 SQL、没有名称的语句头：不 panic，也不并入其他任务
+        let text = r#"DROP TABLE users;
+-- QUERY all_users
+SELECT * FROM users;
+-- EXEC
+DELETE FROM users;
+-- QUERY version
+SELECT version();
+-- MIGRATE"#;
+        assert_eq!(
+            parse_to_pairs(text),
+            vec![
+                pair("all_users", "SELECT * FROM users;"),
+                pair("version", "SELECT version();"),
+            ]
+        );
+    }
+
     #[test]
     fn test_dsn_url() {
         if let Some(dsn_url) = get_dsn_url() {
