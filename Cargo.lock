@@ -4052,6 +4052,7 @@ dependencies = [
  "java-properties",
  "jsonc-parser",
  "just",
+ "libc",
  "logos",
  "makefile-lossless",
  "minio",

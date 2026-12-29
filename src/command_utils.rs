@@ -71,13 +71,52 @@ pub fn install_ctrlc_handler() {
     });
 }
 
-/// Mark a task process running until the guard is dropped.
-struct RunningChildGuard;
+/// Rust ignores SIGPIPE, so `println!` panics if the reader exits early, such as `tk --list | head -1`.
+/// With the default action, tk is terminated silently like other Unix tools.
+pub fn restore_default_sigpipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+/// Ignore SIGPIPE until the guard is dropped, so that writing to a closed pipe or socket
+/// returns an error instead of terminating tk.
+pub struct SigpipeIgnoredGuard {
+    #[cfg(unix)]
+    previous: libc::sighandler_t,
+}
+
+impl SigpipeIgnoredGuard {
+    pub fn new() -> Self {
+        SigpipeIgnoredGuard {
+            #[cfg(unix)]
+            previous: unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) },
+        }
+    }
+}
+
+impl Drop for SigpipeIgnoredGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGPIPE, self.previous);
+        }
+    }
+}
+
+/// Mark a task process running until the guard is dropped. SIGPIPE is ignored in the meantime,
+/// because the process may close its stdin early, and tk should wait for it even if stdout is closed.
+struct RunningChildGuard {
+    _sigpipe: SigpipeIgnoredGuard,
+}
 
 impl RunningChildGuard {
     fn new() -> Self {
         RUNNING_CHILDREN.fetch_add(1, Ordering::SeqCst);
-        RunningChildGuard
+        RunningChildGuard {
+            _sigpipe: SigpipeIgnoredGuard::new(),
+        }
     }
 }
 
@@ -407,40 +446,10 @@ pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<K
         .spawn()
         .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command)))?;
     // Create threads to handle both streams
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-
-    let stdout_thread = std::thread::spawn(move || {
-        let mut stdout_bytes = Vec::new();
-        let mut buffer = [0; 8192];
-        while let Ok(n) = stdout.read(&mut buffer) {
-            if n == 0 {
-                break;
-            }
-            // Print to console
-            let content = &buffer[..n];
-            io::stdout().write_all(content).unwrap();
-            // Collect output
-            stdout_bytes.extend_from_slice(content);
-        }
-        String::from_utf8_lossy(&stdout_bytes).to_string()
-    });
-
-    let stderr_thread = std::thread::spawn(move || {
-        let mut stderr_bytes = Vec::new();
-        let mut buffer = [0; 8192];
-        while let Ok(n) = stderr.read(&mut buffer) {
-            if n == 0 {
-                break;
-            }
-            // Print to console
-            let content = &buffer[..n];
-            io::stderr().write_all(content).unwrap();
-            // You can also process the error output here
-            stderr_bytes.extend_from_slice(content);
-        }
-        String::from_utf8_lossy(&stderr_bytes).to_string()
-    });
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdout_thread = std::thread::spawn(move || forward_output(stdout, unbuffered_stdout()));
+    let stderr_thread = std::thread::spawn(move || forward_output(stderr, io::stderr()));
 
     let output = stdout_thread.join().unwrap();
     let error = stderr_thread.join().unwrap();
@@ -455,6 +464,40 @@ pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<K
         },
         stderr: if error.is_empty() { None } else { Some(error) },
     })
+}
+
+/// Print output of the process to console as soon as it arrives, and collect all of it.
+/// Failures of printing are ignored, e.g. the reader of `tk hello | head -1` exits early,
+/// because the process should finish and its output is still required by the notification.
+fn forward_output(mut output: impl Read, mut console: impl Write) -> String {
+    let mut output_bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    while let Ok(n) = output.read(&mut buffer) {
+        if n == 0 {
+            break;
+        }
+        let content = &buffer[..n];
+        let _ = console.write_all(content).and_then(|_| console.flush());
+        output_bytes.extend_from_slice(content);
+    }
+    String::from_utf8_lossy(&output_bytes).to_string()
+}
+
+/// Stdout without the line buffer of std. Content that can't be written stays in that buffer,
+/// and writing it again when tk exits would terminate tk by SIGPIPE and lose the exit code of the task.
+#[cfg(unix)]
+fn unbuffered_stdout() -> Box<dyn Write> {
+    use std::os::fd::AsFd;
+    match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(fd) => Box::new(std::fs::File::from(fd)),
+        Err(_) => Box::new(io::stdout()),
+    }
+}
+
+/// No SIGPIPE on Windows, and std is required to print UTF-8 to the console.
+#[cfg(not(unix))]
+fn unbuffered_stdout() -> Box<dyn Write> {
+    Box::new(io::stdout())
 }
 
 pub fn capture_command_output(command_name: &str, args: &[&str]) -> Result<Output, Report<KeeperError>> {
@@ -610,6 +653,25 @@ mod tests {
         } else {
             println!("{} is a function", command_name);
         }
+    }
+
+    #[test]
+    fn test_forward_output_to_closed_console() {
+        struct ClosedConsole;
+        impl Write for ClosedConsole {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        // larger than the buffer, and all of it is collected
+        let content = "hello\n".repeat(10_000);
+        assert_eq!(forward_output(content.as_bytes(), ClosedConsole), content);
+        let mut console = Vec::new();
+        assert_eq!(forward_output(content.as_bytes(), &mut console), content);
+        assert_eq!(console, content.as_bytes());
     }
 
     #[test]

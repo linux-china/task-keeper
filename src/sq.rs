@@ -36,6 +36,8 @@ fn main() {
             return;
         }
     }
+    // snippets are not affected, because just handles closed pipes by itself
+    restore_default_sigpipe();
     let app = build_sq_app();
     let matches = app.get_matches();
     match matches.subcommand() {
@@ -60,6 +62,15 @@ fn main() {
         _ => {
             println!("Unknown command");
         }
+    }
+}
+
+/// Rust ignores SIGPIPE, so `println!` panics if the reader exits early, such as `sq completion zsh | head -1`.
+/// With the default action, sq is terminated silently like other Unix tools.
+fn restore_default_sigpipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 

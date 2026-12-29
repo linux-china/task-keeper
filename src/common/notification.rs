@@ -1,4 +1,4 @@
-use crate::command_utils::{exit_code, CommandOutput};
+use crate::command_utils::{exit_code, CommandOutput, SigpipeIgnoredGuard};
 use minio::s3::builders::ObjectContent;
 use minio::s3::creds::StaticProvider;
 use minio::s3::http::BaseUrl;
@@ -7,6 +7,7 @@ use minio::s3::types::typed_parameters::Region;
 use minio::s3::{MinioClient, MinioClientBuilder};
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::io::Write;
 
 #[derive(Serialize, Deserialize, Debug)]
 struct Notification {
@@ -33,12 +34,15 @@ pub fn send_notification(
         stdout: command_output.stdout.clone(),
         stderr: command_output.stderr.clone(),
     };
+    // a connection closed by the server is an error, and it should not terminate tk by SIGPIPE
+    let _sigpipe = SigpipeIgnoredGuard::new();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         // save to OSS
         if env::var("S3_BUCKET").is_ok() {
             save_oss(&notification).await.unwrap_or_else(|err| {
-                eprintln!("Failed to save to OSS: {}", err);
+                // no `eprintln!`, which panics if stderr is closed and SIGPIPE is ignored
+                let _ = writeln!(std::io::stderr(), "Failed to save to OSS: {}", err);
             });
         }
         // Send the notification asynchronously
@@ -46,7 +50,7 @@ pub fn send_notification(
             send_nats_message(&nats_url, &notification)
                 .await
                 .unwrap_or_else(|err| {
-                    eprintln!("Failed to send NATS message: {}", err);
+                    let _ = writeln!(std::io::stderr(), "Failed to send NATS message: {}", err);
                 });
         }
     })
