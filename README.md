@@ -232,6 +232,11 @@ Available. If `conanfile.txt` or `conanfile.py` detected, `install` and `deps` t
 Default build directory is `cmake-build-debug`, and `cmake-build-release` for `tk release`. You can override both by
 `CMAKE_BINARY_DIR=_build tk build`.
 
+`tk build` configures the project first if necessary, and always if `CMAKE_BINARY_DIR` is set, because the directory is
+shared with `tk release`. If `conan_toolchain.cmake` is generated in the build directory by `tk install`, it's used as the
+toolchain file. A directory configured without it is configured from scratch by `cmake --fresh`, which requires CMake 3.24
+and drops options given before, such as `-DFOO=ON`.
+
 ### Meson
 
 Available
