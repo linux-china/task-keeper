@@ -5,7 +5,7 @@ use crate::runners::RUNNERS;
 use crate::{managers, runners};
 use colored::Colorize;
 use error_stack::Report;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn run_tasks(
     cli_runner: &str,
@@ -21,22 +21,17 @@ pub fn run_tasks(
             //runner is specified
             if let Some(runner_tasks) = tasks_hashmap.get(cli_runner) {
                 for target_task_name in target_task_names {
-                    let mut runner_task_found = false;
-                    for task in runner_tasks {
-                        if task.name.as_str() == *target_task_name {
-                            task_count += 1;
-                            runner_task_found = true;
-                            run_runner_task(
-                                cli_runner,
-                                target_task_name,
-                                task_args,
-                                global_args,
-                                verbose,
-                            )?;
-                        }
-                    }
-                    // execute package manager task
-                    if !runner_task_found && managers::COMMANDS.contains(target_task_name) {
+                    if contains_task(runner_tasks, target_task_name) {
+                        task_count += 1;
+                        run_runner_task(
+                            cli_runner,
+                            target_task_name,
+                            task_args,
+                            global_args,
+                            verbose,
+                        )?;
+                    } else if managers::COMMANDS.contains(target_task_name) {
+                        // execute package manager task
                         task_count += run_manager_task(
                             cli_runner,
                             target_task_name,
@@ -66,18 +61,16 @@ pub fn run_tasks(
                 let mut runner_task_found = false;
                 for runner in RUNNERS {
                     if let Some(tasks) = tasks_hashmap.get(*runner) {
-                        for task in tasks {
-                            if task.name.as_str() == *target_task_name {
-                                task_count += 1;
-                                runner_task_found = true;
-                                run_runner_task(
-                                    runner,
-                                    target_task_name,
-                                    task_args,
-                                    global_args,
-                                    verbose,
-                                )?;
-                            }
+                        if contains_task(tasks, target_task_name) {
+                            task_count += 1;
+                            runner_task_found = true;
+                            run_runner_task(
+                                runner,
+                                target_task_name,
+                                task_args,
+                                global_args,
+                                verbose,
+                            )?;
                         }
                     }
                 }
@@ -95,6 +88,10 @@ pub fn run_tasks(
         }
     }
     Ok(task_count)
+}
+
+fn contains_task(tasks: &[Task], task_name: &str) -> bool {
+    tasks.iter().any(|task| task.name == task_name)
 }
 
 pub fn run_runner_task(
@@ -421,7 +418,10 @@ pub fn list_all_runner_tasks(
     Ok(all_tasks)
 }
 
-/// Add tasks of a runner, or display the error, such as invalid task file, instead of ignoring it
+/// Add tasks of a runner, or display the error, such as invalid task file, instead of ignoring it.
+///
+/// Only the first task is kept for each name: a Makefile can have several rules for the same target,
+/// and runners execute a task by its name, so duplicates are always the same task.
 fn insert_runner_tasks<E: std::fmt::Display>(
     all_tasks: &mut HashMap<String, Vec<Task>>,
     runner: &str,
@@ -429,7 +429,9 @@ fn insert_runner_tasks<E: std::fmt::Display>(
     error_display: bool,
 ) {
     match result {
-        Ok(runner_tasks) => {
+        Ok(mut runner_tasks) => {
+            let mut names = HashSet::new();
+            runner_tasks.retain(|task| names.insert(task.name.clone()));
             if !runner_tasks.is_empty() {
                 all_tasks.insert(runner.to_string(), runner_tasks);
             }
@@ -445,6 +447,23 @@ fn insert_runner_tasks<E: std::fmt::Display>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::task;
+
+    #[test]
+    fn test_insert_runner_tasks_without_duplicates() {
+        let tasks = vec![
+            task!("deploy", "make", "first"),
+            task!("build", "make"),
+            task!("deploy", "make", "second"),
+        ];
+        let mut all_tasks = HashMap::new();
+        insert_runner_tasks(&mut all_tasks, "make", Ok::<_, KeeperError>(tasks), false);
+        let tasks = all_tasks["make"]
+            .iter()
+            .map(|task| (task.name.as_str(), task.description.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(tasks, vec![("deploy", "first"), ("build", "")]);
+    }
 
     #[test]
     #[ignore]
