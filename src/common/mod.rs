@@ -1,5 +1,6 @@
 pub mod notification;
 pub mod pyproject;
+pub mod version;
 
 use crate::errors::KeeperError;
 use error_stack::{Report, ResultExt};

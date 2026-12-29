@@ -1,9 +1,13 @@
 use crate::command_utils::{CommandOutput, run_command_line_with_args};
+use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use serde::Deserialize;
 use std::collections::HashMap;
 use which::which;
+
+/// Maven version installed by `self-update`
+const MAVEN_VERSION: &str = "3.10.3";
 
 pub fn is_available() -> bool {
     std::env::current_dir()
@@ -57,17 +61,25 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         "skills".to_string(),
         format!("{} com.skillsjars:maven-plugin:0.0.9:extract", mvn_command),
     );
-    if std::env::current_dir()
-        .map(|dir| dir.join(".mvn/wrapper").exists())
-        .unwrap_or(false)
-    {
-        if let Ok(code) = std::fs::read_to_string(".mvn/wrapper/maven-wrapper.properties") {
-            if !code.contains("apache-maven-3.10.3") {
-                task_command_map.insert("self-update".to_string(), format!("{} org.apache.maven.plugins:maven-wrapper-plugin:3.4.0:wrapper -Dmaven=3.10.3", mvn_command));
-            }
+    if let Ok(properties) = std::fs::read_to_string(".mvn/wrapper/maven-wrapper.properties") {
+        if let Some(command_line) = get_self_update_command_line(mvn_command, &properties) {
+            task_command_map.insert("self-update".to_string(), command_line);
         }
     }
     task_command_map
+}
+
+/// `None` if the wrapper already uses `MAVEN_VERSION` or a newer one, such as Maven 4, or its version is unknown:
+/// `wrapper:wrapper -Dmaven` would downgrade it.
+fn get_self_update_command_line(mvn_command: &str, wrapper_properties: &str) -> Option<String> {
+    get_wrapper_version(wrapper_properties, "apache-maven")
+        .filter(|version| is_older(version, MAVEN_VERSION))
+        .map(|_| {
+            format!(
+                "{} org.apache.maven.plugins:maven-wrapper-plugin:3.4.0:wrapper -Dmaven={}",
+                mvn_command, MAVEN_VERSION
+            )
+        })
 }
 
 pub fn run_task(
@@ -173,5 +185,24 @@ mod tests {
         assert_eq!(skills_args(&["--dir=x"]), vec!["-Ddir=x"]);
         assert_eq!(skills_args(&["-dir=x", "-X"]), vec!["-Ddir=x", "-X"]);
         assert_eq!(skills_args(&["-Ddir=x"]), vec!["-Ddir=x"]);
+    }
+
+    #[test]
+    fn test_self_update_never_downgrades() {
+        let command_line = |version: &str| {
+            let properties = format!(
+                "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/{0}/apache-maven-{0}-bin.zip\n",
+                version
+            );
+            get_self_update_command_line("./mvnw", &properties)
+        };
+        assert!(
+            command_line("3.9.16")
+                .unwrap()
+                .ends_with(&format!(":wrapper -Dmaven={}", MAVEN_VERSION))
+        );
+        assert_eq!(command_line(MAVEN_VERSION), None);
+        assert_eq!(command_line("4.0.0-rc-4"), None);
+        assert_eq!(command_line("99.0.0"), None);
     }
 }

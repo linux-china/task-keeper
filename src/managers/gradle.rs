@@ -1,11 +1,15 @@
 use crate::command_utils::{
     CommandOutput, run_command, run_command_line_with_args, split_command_line,
 };
+use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report, ResultExt};
 use std::collections::HashMap;
 use std::io::Write;
 use which::which;
+
+/// Gradle version installed by `self-update`
+const GRADLE_VERSION: &str = "9.9.4";
 
 pub fn is_available() -> bool {
     std::env::current_dir()
@@ -63,12 +67,9 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         "skills".to_string(),
         format!("{} extractSkillsJars", gradle_command),
     );
-    if let Ok(code) = std::fs::read_to_string("gradle/wrapper/gradle-wrapper.properties") {
-        if !code.contains("gradle-9.9.4") {
-            task_command_map.insert(
-                "self-update".to_string(),
-                format!("{} wrapper --gradle-version=9.9.4", gradle_command),
-            );
+    if let Ok(properties) = std::fs::read_to_string("gradle/wrapper/gradle-wrapper.properties") {
+        if let Some(command_line) = get_self_update_command_line(gradle_command, &properties) {
+            task_command_map.insert("self-update".to_string(), command_line);
         }
     }
     task_command_map
@@ -110,7 +111,11 @@ pub fn run_task(
                 verbose,
             )
         } else if task == "self-update" {
-            run_command_line_with_args(command_line, args, verbose)?;
+            let output = run_command_line_with_args(command_line, args, verbose)?;
+            if !output.status.success() {
+                // the caller reports the failure and its exit code
+                return Ok(output);
+            }
             let gradle_command = get_gradle_command();
             // download new gradle; the wrapper files are generated again, so the same options are required
             run_command_line_with_args(&format!("{} :wrapper", gradle_command), args, verbose)
@@ -120,6 +125,19 @@ pub fn run_task(
     } else {
         Err(KeeperError::ManagerTaskNotFound(task.to_owned(), "gradle".to_string()).into_report())
     }
+}
+
+/// `None` if the wrapper already uses `GRADLE_VERSION` or a newer one, or its version is unknown:
+/// `wrapper --gradle-version` would downgrade it.
+fn get_self_update_command_line(gradle_command: &str, wrapper_properties: &str) -> Option<String> {
+    get_wrapper_version(wrapper_properties, "gradle")
+        .filter(|version| is_older(version, GRADLE_VERSION))
+        .map(|_| {
+            format!(
+                "{} wrapper --gradle-version={}",
+                gradle_command, GRADLE_VERSION
+            )
+        })
 }
 
 /// Write the init script to a unique temp file, and run gradle with `--init-script <path>` as separate arguments,
@@ -260,6 +278,22 @@ mod tests {
             vec!["-Pdir=x", "--info"]
         );
         assert_eq!(skills_args(&["-Pdir=x"]), vec!["-Pdir=x"]);
+    }
+
+    #[test]
+    fn test_self_update_never_downgrades() {
+        let command_line = |version: &str| {
+            let properties = format!(
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-{}-bin.zip\n",
+                version
+            );
+            get_self_update_command_line("./gradlew", &properties)
+        };
+        let expected = format!("./gradlew wrapper --gradle-version={}", GRADLE_VERSION);
+        assert_eq!(command_line("8.14.3"), Some(expected));
+        assert_eq!(command_line(GRADLE_VERSION), None);
+        assert_eq!(command_line("99.1"), None);
+        assert_eq!(command_line("99.1-rc-1"), None);
     }
 
     #[cfg(unix)]
