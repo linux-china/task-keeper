@@ -1,10 +1,9 @@
 use crate::command_utils::{
-    is_command_available, run_command_line_with_env_vars, run_command_with_env_vars, CommandOutput,
+    is_command_available, run_command_with_env_vars, run_user_command_line, CommandOutput,
 };
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
 use jsonc_parser::parse_to_serde_value;
 use serde::{Deserialize, Serialize};
@@ -97,23 +96,15 @@ fn run_configuration(
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let command_name = configuration.command.trim();
-    let args = configuration.args.clone().unwrap_or_default();
+    let args = configuration.args.as_deref().unwrap_or_default();
     if args.is_empty() {
-        return run_command_line_with_env_vars(command_name, &configuration.env, verbose);
+        return run_user_command_line(command_name, &configuration.env, verbose);
     }
-    if command_name.contains(char::is_whitespace) {
-        return run_command_line_with_env_vars(&configuration.command_line(), &configuration.env, verbose);
+    if command_name.contains(char::is_whitespace) || !is_command_available(command_name) {
+        return run_user_command_line(&configuration.command_line(), &configuration.env, verbose);
     }
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    if is_command_available(command_name) {
-        run_command_with_env_vars(command_name, &args, &None, &configuration.env, verbose)
-    } else {
-        println!(
-            "{}",
-            format!("{} is not available", command_name).bold().red()
-        );
-        Err(KeeperError::CommandNotFound(command_name.to_owned()).into_report())
-    }
+    run_command_with_env_vars(command_name, &args, &None, &configuration.env, verbose)
 }
 
 #[cfg(test)]
@@ -163,7 +154,19 @@ mod tests {
     #[test]
     fn test_run_unavailable_command() {
         let configuration = Configuration::new_command("missing", "tk-no-such-command", &["x".to_owned()]);
-        assert!(run_configuration(&configuration, false).is_err());
+        assert!(!run_configuration(&configuration, false).unwrap().status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_shell_builtin_with_args() {
+        // arguments arrive unchanged
+        let check = r#"test "$#" = 2 && test "$1" = "a  b" && test "$2" = '$HOME;*'"#;
+        let args = ["-c", check, "tk", "a  b", "$HOME;*"].map(str::to_owned);
+        for (command, args) in [("exec", [&["sh".to_owned()], &args[..]].concat()), ("exec sh", args.to_vec())] {
+            let configuration = Configuration::new_command("exec", command, &args);
+            assert!(run_configuration(&configuration, false).unwrap().status.success(), "{}", command);
+        }
     }
 
     #[test]

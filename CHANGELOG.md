@@ -13,6 +13,8 @@
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
 - VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
   longer hides the others
+- Procfile and Zed tasks: support command lines starting with a shell builtin, such as `web: exec gunicorn app:app`. A missing
+  command is reported by the shell now, and the exit code is 127 instead of 1
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

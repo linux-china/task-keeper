@@ -188,24 +188,26 @@ pub fn run_command(
     run_command_with_env_vars(command_name, args, &None, &None, verbose)
 }
 
+/// Run command line, by shell only when it contains shell syntax.
 pub fn run_command_line(command_line: &str, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
-    run_command_line_with_env_vars(command_line, &None, verbose)
+    let command_and_args = parse_command_line(command_line)?;
+    if is_shell_script(command_line, &command_and_args) {
+        return run_command_by_shell(command_line, &None, &None, verbose);
+    }
+    run_parsed_command_line(command_line, &command_and_args, &None, verbose)
 }
 
-/// Run command line with extra environment variables, by shell only when it contains shell syntax.
-pub fn run_command_line_with_env_vars(
+/// Run command line written by users for a shell, such as that of a Procfile or a Zed task.
+/// If the first word is not a program in PATH, it may be a shell builtin or keyword, such as `exec`, `.` or `!`,
+/// so the shell decides, and it reports missing commands by exit code 127.
+pub fn run_user_command_line(
     command_line: &str,
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let command_and_args = parse_command_line(command_line)?;
-    // command line contains shell syntax, such as pipe, redirection, `&&` or `$VAR`
-    if needs_shell(command_line) || starts_with_env_assignment(&command_and_args[0]) {
-        let mut command = shell_command(command_line);
-        if let Some(vars) = env_vars {
-            command.envs(vars);
-        }
-        return execute_command(command, verbose);
+    if is_shell_script(command_line, &command_and_args) || !is_command_available(&command_and_args[0]) {
+        return run_command_by_shell(command_line, &None, env_vars, verbose);
     }
     run_parsed_command_line(command_line, &command_and_args, env_vars, verbose)
 }
@@ -222,7 +224,7 @@ pub fn run_command_line_with_args(
     }
     let mut command_and_args = parse_command_line(command_line)?;
     // no reliable way to append arguments to a shell script, so refuse them instead of dropping them
-    if needs_shell(command_line) || starts_with_env_assignment(&command_and_args[0]) {
+    if is_shell_script(command_line, &command_and_args) {
         return Err(KeeperError::FailedToRunTasks(format!(
             "arguments {:?} are not supported by '{}'",
             args, command_line
@@ -423,6 +425,12 @@ fn cmd_command(command_line: &str) -> Command {
     #[cfg(not(windows))]
     command.arg(command_line);
     command
+}
+
+/// Check whether command line can't be executed as a program with arguments: it contains shell syntax,
+/// such as pipe, redirection, `&&` or `$VAR`, or it starts with `FOO=bar`.
+fn is_shell_script(command_line: &str, command_and_args: &[String]) -> bool {
+    needs_shell(command_line) || starts_with_env_assignment(&command_and_args[0])
 }
 
 /// Check whether command line contains shell syntax outside of quotes:
@@ -738,6 +746,24 @@ mod tests {
         assert!(output.status.success());
         let output = run_command_line("test \"$(echo ok)\" = ok", false).unwrap();
         assert!(output.status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_user_command_line() {
+        let env_vars = Some(HashMap::from([("TK_USER_ENV".to_owned(), "yes".to_owned())]));
+        // builtins and keywords of shell, which are not programs in PATH
+        for (command_line, code) in [
+            ("exec sh -c 'test \"$TK_USER_ENV\" = yes && exit 3'", 3),
+            (". /dev/null", 0),
+            ("! false", 0),
+            ("tk-no-such-command --port 1", 127),
+        ] {
+            let output = run_user_command_line(command_line, &env_vars, false).unwrap();
+            assert_eq!(exit_code(&output.status), code, "{}", command_line);
+        }
+        // only for command lines of users, and tk tells which tool is missing for built-in ones
+        assert!(run_command_line("tk-no-such-command --port 1", false).is_err());
     }
 
     #[cfg(unix)]

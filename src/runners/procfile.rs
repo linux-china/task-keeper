@@ -1,4 +1,4 @@
-use crate::command_utils::{run_command_line, CommandOutput};
+use crate::command_utils::{run_user_command_line, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -46,7 +46,7 @@ pub fn run_task(
         .iter()
         .find(|t| t.name == task)
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
-    run_command_line(&task.description, verbose)
+    run_user_command_line(&task.description, &None, verbose)
 }
 
 #[cfg(test)]
