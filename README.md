@@ -133,7 +133,7 @@ local installed SDK.
 
 To make task runner run tasks smoothly, Task Keeper will append the following directories to `PATH` automatically:
 
-* `node-modules/.bin`
+* `node_modules/.bin`
 * `venv/bin` or `.venv/bin`
 * `vendor/bin`
 * `bin`

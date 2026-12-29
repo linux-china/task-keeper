@@ -47,6 +47,7 @@ fn main() {
 
     // summary to list all task names
     if matches.get_flag("summary") {
+        reset_path_env();
         let mut task_names: BTreeSet<String> = BTreeSet::new();
         let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), false);
         if let Ok(tasks_hashmap) = all_tasks {
@@ -66,6 +67,7 @@ fn main() {
     }
     // check your system for potential problems to run tasks
     if matches.get_flag("doctor") {
+        reset_path_env();
         diagnose();
         return;
     }
@@ -152,6 +154,7 @@ fn main() {
     }
     // list tasks
     if matches.get_flag("list") {
+        reset_path_env();
         if matches.get_flag("json") {
             list_tasks_json(task_runner);
         } else {
@@ -169,7 +172,7 @@ fn main() {
         init_notification();
         // inject polyglot for tasks
         polyglot::inject_languages();
-        // setup path
+        // after languages, so that commands of the project take precedence over those of the languages
         reset_path_env();
         // check to execute command directly
         let argv = env::args().skip(1).collect::<Vec<String>>();
@@ -230,11 +233,19 @@ fn main() {
     }
 
     // display tasks
+    reset_path_env();
     list_tasks(None);
 }
 
+/// Add directories of the project to PATH, such as `node_modules/.bin`.
+///
+/// Task runners are often installed in the project only, so it's required to run tasks, and also
+/// to list them and to check whether the commands are available.
 fn reset_path_env() {
-    let current_dir = env::current_dir().unwrap();
+    // the current directory may have been deleted
+    let Ok(current_dir) = env::current_dir() else {
+        return;
+    };
     let mut new_path = env::var("PATH").unwrap_or_else(|_| "".to_string());
     // Windows venvs put executables in `Scripts` instead of `bin`
     let venv_bin = if cfg!(windows) { "Scripts" } else { "bin" };
