@@ -299,9 +299,18 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
 /// because fish/nushell/xonsh are not compatible with POSIX syntax.
 pub fn run_command_by_shell(
     command_line: &str,
+    working_dir: &Option<String>,
+    env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    execute_command(shell_command(command_line), verbose)
+    let mut command = shell_command(command_line);
+    if let Some(current_dir) = working_dir {
+        command.current_dir(current_dir);
+    }
+    if let Some(vars) = env_vars {
+        command.envs(vars);
+    }
+    execute_command(command, verbose)
 }
 
 /// Command to run the command line by `sh -c`, or by `cmd` on Windows.
@@ -499,11 +508,11 @@ mod tests {
     #[test]
     fn test_run_command_by_cmd_with_quotes() {
         // quotes reach cmd.exe verbatim, rather than escaped as `\"`
-        let output = run_command_by_shell("if \"a b\"==\"a b\" (exit 0) else (exit 3)", false).unwrap();
+        let output = run_command_by_shell("if \"a b\"==\"a b\" (exit 0) else (exit 3)", &None, &None, false).unwrap();
         assert!(output.status.success());
-        let output = run_command_by_shell("echo \"hello world\" | findstr \"hello world\"", false).unwrap();
+        let output = run_command_by_shell("echo \"hello world\" | findstr \"hello world\"", &None, &None, false).unwrap();
         assert!(output.status.success());
-        let output = run_command_by_shell("exit 7", false).unwrap();
+        let output = run_command_by_shell("exit 7", &None, &None, false).unwrap();
         assert_eq!(exit_code(&output.status), 7);
     }
 
