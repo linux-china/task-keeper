@@ -374,6 +374,7 @@ ignored.
 
 # Task options/params and global options
 
+* Multiple tasks: `tk clean build`. All names are checked first, and nothing is executed if any task is not found
 * Task options: `tk hello --name linux_china`
 * Task params: `tk hello - Jackie --option1`, use `-` to separate task params
 * Global options for command:  `tk hello -name Jack -- --verbose`, use `--` double dash to separate global options

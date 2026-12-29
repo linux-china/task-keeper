@@ -1,93 +1,92 @@
 use crate::common::notification::send_notification;
 use crate::errors::KeeperError;
+use crate::managers::ManagerTask;
 use crate::models::Task;
 use crate::runners::RUNNERS;
 use crate::{managers, runners};
 use colored::Colorize;
-use error_stack::Report;
+use error_stack::{IntoReport, Report};
 use std::collections::{HashMap, HashSet};
 
+/// Where a task is executed
+enum TaskTarget {
+    /// name of the task runner
+    Runner(&'static str),
+    /// name of the package manager, and its function to run the task
+    Manager(&'static str, ManagerTask),
+}
+
+/// Run tasks one by one. All names are checked first, and nothing is executed if any of them is not found.
 pub fn run_tasks(
     cli_runner: &str,
     target_task_names: &[&str],
     task_args: &[&str],
     global_args: &[&str],
     verbose: bool,
-) -> Result<i32, Report<KeeperError>> {
-    let mut task_count = 0;
-    let all_tasks = list_all_runner_tasks(true);
-    if let Ok(tasks_hashmap) = all_tasks {
-        if !cli_runner.is_empty() {
-            //runner is specified
-            if let Some(runner_tasks) = tasks_hashmap.get(cli_runner) {
-                for target_task_name in target_task_names {
-                    if contains_task(cli_runner, runner_tasks, target_task_name) {
-                        task_count += 1;
-                        run_runner_task(
-                            cli_runner,
-                            target_task_name,
-                            task_args,
-                            global_args,
-                            verbose,
-                        )?;
-                    } else if managers::COMMANDS.contains(target_task_name) {
-                        // execute package manager task
-                        task_count += run_manager_task(
-                            cli_runner,
-                            target_task_name,
-                            task_args,
-                            global_args,
-                            verbose,
-                        )?;
-                    }
-                }
-            } else if managers::MANAGERS.contains(&cli_runner) {
-                // runner is a project/package manager, such as cargo or maven
-                for target_task_name in target_task_names {
-                    if managers::COMMANDS.contains(target_task_name) {
-                        task_count += run_manager_task(
-                            cli_runner,
-                            target_task_name,
-                            task_args,
-                            global_args,
-                            verbose,
-                        )?;
-                    }
-                }
+) -> Result<(), Report<KeeperError>> {
+    let all_tasks = list_all_runner_tasks(true)?;
+    let targets = find_all_targets(cli_runner, target_task_names, &all_tasks)?;
+    for (task_name, target) in targets {
+        match target {
+            TaskTarget::Runner(runner) => {
+                run_runner_task(runner, task_name, task_args, global_args, verbose)?
             }
-        } else {
-            //unknown runner
-            for target_task_name in target_task_names {
-                let mut runner_task_found = false;
-                for runner in RUNNERS {
-                    if let Some(tasks) = tasks_hashmap.get(*runner) {
-                        if contains_task(runner, tasks, target_task_name) {
-                            task_count += 1;
-                            runner_task_found = true;
-                            run_runner_task(
-                                runner,
-                                target_task_name,
-                                task_args,
-                                global_args,
-                                verbose,
-                            )?;
-                        }
-                    }
-                }
-                // execute package manager task
-                if !runner_task_found && managers::COMMANDS.contains(target_task_name) {
-                    task_count += run_manager_task(
-                        cli_runner,
-                        target_task_name,
-                        task_args,
-                        global_args,
-                        verbose,
-                    )?;
-                }
+            TaskTarget::Manager(manager, task) => {
+                managers::run_task(manager, task, task_name, task_args, global_args, verbose)?
             }
         }
     }
-    Ok(task_count)
+    Ok(())
+}
+
+/// Find targets of all tasks in the execution order, or report all names that are not found.
+fn find_all_targets<'a>(
+    cli_runner: &str,
+    task_names: &[&'a str],
+    all_tasks: &HashMap<String, Vec<Task>>,
+) -> Result<Vec<(&'a str, TaskTarget)>, Report<KeeperError>> {
+    let mut all_targets = vec![];
+    let mut missing_names = vec![];
+    for task_name in task_names {
+        let targets = find_targets(cli_runner, task_name, all_tasks)?;
+        if targets.is_empty() {
+            missing_names.push(*task_name);
+        }
+        all_targets.extend(targets.into_iter().map(|target| (*task_name, target)));
+    }
+    if !missing_names.is_empty() {
+        return Err(KeeperError::TaskNotFound(missing_names.join(", ")).into_report());
+    }
+    Ok(all_targets)
+}
+
+/// Find task runners that have the task, or package managers that support it if there is no such runner.
+fn find_targets(
+    cli_runner: &str,
+    task_name: &str,
+    all_tasks: &HashMap<String, Vec<Task>>,
+) -> Result<Vec<TaskTarget>, Report<KeeperError>> {
+    let runners: Vec<TaskTarget> = RUNNERS
+        .iter()
+        .filter(|runner| cli_runner.is_empty() || **runner == cli_runner)
+        .filter(|runner| {
+            all_tasks
+                .get(**runner)
+                .is_some_and(|tasks| contains_task(runner, tasks, task_name))
+        })
+        .map(|runner| TaskTarget::Runner(runner))
+        .collect();
+    if !runners.is_empty() {
+        return Ok(runners);
+    }
+    let manager_allowed = cli_runner.is_empty() || managers::MANAGERS.contains(&cli_runner);
+    if manager_allowed && managers::COMMANDS.contains(&task_name) {
+        return Ok(managers::find_tasks(cli_runner, task_name)?
+            .into_iter()
+            .map(|(manager, task)| TaskTarget::Manager(manager, task))
+            .collect());
+    }
+    Ok(vec![])
 }
 
 fn contains_task(runner: &str, tasks: &[Task], task_name: &str) -> bool {
@@ -112,16 +111,6 @@ pub fn run_runner_task(
         send_notification(&command_output, task_name, task_args);
     }
     command_output.ensure_success(task_name)
-}
-
-pub fn run_manager_task(
-    runner: &str,
-    task_name: &str,
-    task_args: &[&str],
-    global_args: &[&str],
-    verbose: bool,
-) -> Result<i32, Report<KeeperError>> {
-    managers::run_task(runner, task_name, task_args, global_args, verbose)
 }
 
 pub fn list_all_runner_tasks(
@@ -479,6 +468,56 @@ mod tests {
         assert!(!contains_task("rake", &tasks, "hello[Bob]"));
         // only rake supports arguments in the task name
         assert!(!contains_task("make", &tasks, "greet[Bob,Hi]"));
+    }
+
+    fn target_names(
+        cli_runner: &str,
+        task_names: &[&str],
+        all_tasks: &HashMap<String, Vec<Task>>,
+    ) -> Result<Vec<String>, String> {
+        find_all_targets(cli_runner, task_names, all_tasks)
+            .map(|targets| {
+                targets
+                    .into_iter()
+                    .map(|(task_name, target)| match target {
+                        TaskTarget::Runner(runner) => format!("{}:{}", runner, task_name),
+                        TaskTarget::Manager(manager, _) => format!("{}:{}", manager, task_name),
+                    })
+                    .collect()
+            })
+            .map_err(|err| err.current_context().to_string())
+    }
+
+    #[test]
+    fn test_find_all_targets() {
+        let all_tasks = HashMap::from([
+            ("make".to_owned(), vec![task!("hello", "make"), task!("lint", "make")]),
+            ("just".to_owned(), vec![task!("hello", "just")]),
+        ]);
+        // targets are in the order of names, then runners
+        assert_eq!(
+            target_names("", &["lint", "hello"], &all_tasks).unwrap(),
+            ["make:lint", "just:hello", "make:hello"]
+        );
+        assert_eq!(target_names("just", &["hello"], &all_tasks).unwrap(), ["just:hello"]);
+    }
+
+    #[test]
+    fn test_find_all_targets_with_missing_names() {
+        let all_tasks = HashMap::from([
+            ("make".to_owned(), vec![task!("hello", "make"), task!("lint", "make")]),
+            ("just".to_owned(), vec![task!("hello", "just")]),
+        ]);
+        let not_found = |names: &str| Err(KeeperError::TaskNotFound(names.to_owned()).to_string());
+        assert_eq!(target_names("", &["typo", "hello"], &all_tasks), not_found("typo"));
+        assert_eq!(target_names("", &["typo", "hello", "typo2"], &all_tasks), not_found("typo, typo2"));
+        // the task is available in another runner only
+        assert_eq!(target_names("just", &["hello", "lint"], &all_tasks), not_found("lint"));
+        assert_eq!(target_names("unknown", &["hello"], &all_tasks), not_found("hello"));
+        // a command of package managers, but `make` is not a package manager
+        assert_eq!(target_names("make", &["hello", "build"], &all_tasks), not_found("build"));
+        // `skills` is supported by Maven and Gradle only, and tests run in a Cargo project
+        assert_eq!(target_names("", &["hello", "skills"], &all_tasks), not_found("skills"));
     }
 
     #[test]

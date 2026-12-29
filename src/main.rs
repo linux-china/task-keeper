@@ -196,21 +196,16 @@ fn main() {
         let default_runner = "".to_owned();
         let runner = task_runner.unwrap_or(&default_runner);
         match run_tasks(runner, &tasks, task_args, global_args, verbose) {
-            Ok(task_count) => {
-                if task_count == 0 {
-                    // no tasks executed
-                    eprintln!("{}", "[tk] no tasks found".bold().red());
-                    std::process::exit(1);
-                    /*if runners::makefile::is_available() { // try Makefile
-                        for task in tasks {
-                            runners::makefile::run_task(task, task_args, global_args, verbose).unwrap();
-                        }
-                    } else {
-                        println!("{}", "[tk] no tasks found".bold().red());
-                    }*/
-                }
-            }
+            Ok(()) => {}
             Err(err) => {
+                // nothing is executed if any task is not found
+                if let KeeperError::TaskNotFound(task_names) = err.current_context() {
+                    eprintln!(
+                        "{}",
+                        format!("[tk] no tasks found: {}", task_names).bold().red()
+                    );
+                    std::process::exit(1);
+                }
                 // propagate the exit code of the failed task
                 if let KeeperError::TaskFailed(task_name, code) = err.current_context() {
                     eprintln!(

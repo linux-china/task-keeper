@@ -222,16 +222,15 @@ pub fn get_manager_command_map(runner: &str) -> HashMap<String, String> {
 
 /// `run_task(task_name, args, verbose)` of a package manager. `args` must be passed to the task's command,
 /// or reported as unsupported, never ignored.
-type ManagerTask = fn(&str, &[&str], bool) -> Result<CommandOutput, Report<KeeperError>>;
+pub type ManagerTask = fn(&str, &[&str], bool) -> Result<CommandOutput, Report<KeeperError>>;
 
-pub fn run_task(
+/// Find available managers which support the task, or only the given one if `runner` is not empty.
+/// Nothing is executed, and the result is empty if the task is not supported.
+pub fn find_tasks(
     runner: &str,
     task_name: &str,
-    task_args: &[&str],
-    global_args: &[&str],
-    verbose: bool,
-) -> Result<i32, Report<KeeperError>> {
-    let mut queue: HashMap<&str, ManagerTask> = HashMap::new();
+) -> Result<Vec<(&'static str, ManagerTask)>, Report<KeeperError>> {
+    let mut queue: HashMap<&'static str, ManagerTask> = HashMap::new();
     if maven::is_available() {
         if maven::is_command_available() {
             queue.insert("maven", maven::run_task);
@@ -294,9 +293,7 @@ pub fn run_task(
     }
     if npm::is_available() {
         if npm::is_command_available() {
-            if npm::get_task_command_map().contains_key(task_name) {
-                queue.insert("npm", npm::run_task);
-            }
+            queue.insert("npm", npm::run_task);
         } else {
             println!(
                 "{}",
@@ -320,9 +317,7 @@ pub fn run_task(
     }
     if composer::is_available() {
         if composer::is_command_available() {
-            if composer::get_task_command_map().contains_key(task_name) {
-                queue.insert("composer", composer::run_task);
-            }
+            queue.insert("composer", composer::run_task);
         } else {
             println!(
                 "{}",
@@ -512,32 +507,24 @@ pub fn run_task(
     if queue.is_empty() {
         // no manager found
         println!("{}", "[tk] no available manager detected".bold().red());
-        return Ok(0);
+        return Ok(vec![]);
     }
-    if !runner.is_empty() {
-        // run task by runner name
-        if let Some(task) = queue.get(runner) {
-            run_manager_task(runner, *task, task_name, task_args, global_args, verbose)?;
-            return Ok(1);
-        }
+    if !runner.is_empty() && !queue.contains_key(runner) {
         return Err(KeeperError::FailedToRunTasks(format!(
             "{} manager not available",
             runner
         ))
         .into_report());
     }
-    // run task by all available managers which support the task
-    let mut task_count = 0;
-    for (runner_name, task) in &queue {
-        if get_manager_command_map(runner_name).contains_key(task_name) {
-            run_manager_task(runner_name, *task, task_name, task_args, global_args, verbose)?;
-            task_count += 1;
-        }
-    }
-    Ok(task_count)
+    Ok(queue
+        .into_iter()
+        .filter(|(manager, _)| runner.is_empty() || *manager == runner)
+        .filter(|(manager, _)| get_manager_command_map(manager).contains_key(task_name))
+        .collect())
 }
 
-fn run_manager_task(
+/// Run a task returned by `find_tasks`
+pub fn run_task(
     runner: &str,
     task: ManagerTask,
     task_name: &str,
