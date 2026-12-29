@@ -361,6 +361,14 @@ fn list_tasks(task_runner: Option<&String>) {
     }
 }
 
+/// Command line to run the task by shell. Task names are from project files, so they are escaped
+/// to be a single argument, and never executed as shell code.
+fn get_task_command_line(runner: &str, task_name: &str) -> String {
+    // otherwise the name is parsed as an option of tk, such as `--init=make`
+    let separator = if task_name.starts_with('-') { "-- " } else { "" };
+    format!("tk -r {} {}{}", runner, separator, shell_escape::escape(task_name.into()))
+}
+
 /// list tasks as machine-readable JSON, for IDE plugins or fzf integration
 fn list_tasks_json(task_runner: Option<&String>) {
     let mut runners_json: Vec<serde_json::Value> = vec![];
@@ -376,7 +384,7 @@ fn list_tasks_json(task_runner: Option<&String>) {
                                 serde_json::json!({
                                     "name": task.name,
                                     "description": task.description,
-                                    "command": format!("tk -r {} {}", runner, task.name),
+                                    "command": get_task_command_line(runner, &task.name),
                                 })
                             })
                             .collect();
