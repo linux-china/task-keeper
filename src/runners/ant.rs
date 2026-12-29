@@ -55,7 +55,15 @@ fn parse_build_xml() -> Result<Project, Report<KeeperError>> {
         .map(|dir| dir.join("build.xml"))
         .and_then(std::fs::read_to_string)
         .change_context(KeeperError::InvalidBuildXml)?;
-    serde_xml_rs::from_str(&data).change_context(KeeperError::InvalidBuildXml)
+    parse_project(&data)
+}
+
+fn parse_project(xml: &str) -> Result<Project, Report<KeeperError>> {
+    // targets can be separated by other elements, such as `<property>` or `<path>`
+    serde_xml_rs::SerdeXml::new()
+        .overlapping_sequences(true)
+        .from_str(xml)
+        .change_context(KeeperError::InvalidBuildXml)
 }
 
 pub fn run_task(
@@ -74,6 +82,45 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_separated_targets() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<project name="demo" default="init">
+    <property name="src" location="src"/>
+    <target name="init" description="prepare">
+        <echo>init</echo>
+    </target>
+    <path id="cp">
+        <pathelement location="lib"/>
+    </path>
+    <target name="compile" depends="init">
+        <property name="mode" value="debug"/>
+        <echo>compile</echo>
+    </target>
+    <!-- targets of other projects are not listed -->
+    <ant antfile="other.xml"><target name="other"/></ant>
+    <target name="dist" depends="compile" description="build dist"/>
+</project>"#;
+        let targets: Vec<(String, Option<String>)> = parse_project(xml)
+            .unwrap()
+            .targets
+            .unwrap()
+            .into_iter()
+            .map(|target| (target.name, target.description))
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                ("init".to_owned(), Some("prepare".to_owned())),
+                ("compile".to_owned(), None),
+                ("dist".to_owned(), Some("build dist".to_owned())),
+            ]
+        );
+        // no targets
+        let xml = r#"<project name="demo"><property name="src" location="src"/></project>"#;
+        assert!(parse_project(xml).unwrap().targets.is_none());
+    }
 
     #[test]
     fn test_parse() {
