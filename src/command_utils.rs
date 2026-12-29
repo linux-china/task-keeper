@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use which::which;
+use which::{which, which_in};
 
 #[derive(Default)]
 pub struct CommandOutput {
@@ -155,13 +156,26 @@ pub fn is_command_available(command_name: &str) -> bool {
     which(command_name).is_ok()
 }
 
+/// Find the program to run in the working directory, which a path such as `./build.sh` is relative to.
+pub fn find_program(command_name: &str, working_dir: &Option<String>) -> Option<PathBuf> {
+    match working_dir {
+        Some(dir) => which_in(command_name, std::env::var_os("PATH"), dir),
+        None => which(command_name),
+    }
+    .ok()
+}
+
 /// Program to spawn for `command_name`.
 /// On Windows, `Command::new` only appends `.exe` when searching PATH, so `.cmd`/`.bat` wrappers,
 /// such as npm, pnpm, yarn and composer, are not found; `which` honors `PATHEXT` and gives the full path.
 /// Since Rust 1.77, arguments for `.cmd`/`.bat` are escaped safely by std (CVE-2024-24576).
 pub fn resolve_program(command_name: &str) -> OsString {
+    resolve_program_in(command_name, &None)
+}
+
+fn resolve_program_in(command_name: &str, working_dir: &Option<String>) -> OsString {
     if cfg!(target_os = "windows") {
-        if let Ok(path) = which(command_name) {
+        if let Some(path) = find_program(command_name, working_dir) {
             return path.into_os_string();
         }
     }
@@ -194,7 +208,7 @@ pub fn run_command_line(command_line: &str, verbose: bool) -> Result<CommandOutp
     if is_shell_script(command_line, &command_and_args) {
         return run_command_by_shell(command_line, &None, &None, verbose);
     }
-    run_parsed_command_line(command_line, &command_and_args, &None, verbose)
+    run_parsed_command_line(command_line, &command_and_args, &None, &None, verbose)
 }
 
 /// Run command line written by users for a shell, such as that of a Procfile or a Zed task.
@@ -202,14 +216,17 @@ pub fn run_command_line(command_line: &str, verbose: bool) -> Result<CommandOutp
 /// so the shell decides, and it reports missing commands by exit code 127.
 pub fn run_user_command_line(
     command_line: &str,
+    working_dir: &Option<String>,
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let command_and_args = parse_command_line(command_line)?;
-    if is_shell_script(command_line, &command_and_args) || !is_command_available(&command_and_args[0]) {
-        return run_command_by_shell(command_line, &None, env_vars, verbose);
+    if is_shell_script(command_line, &command_and_args)
+        || find_program(&command_and_args[0], working_dir).is_none()
+    {
+        return run_command_by_shell(command_line, working_dir, env_vars, verbose);
     }
-    run_parsed_command_line(command_line, &command_and_args, env_vars, verbose)
+    run_parsed_command_line(command_line, &command_and_args, working_dir, env_vars, verbose)
 }
 
 /// Run command line with extra arguments appended. The arguments are passed to the program unchanged,
@@ -232,7 +249,7 @@ pub fn run_command_line_with_args(
         .into_report());
     }
     command_and_args.extend(args.iter().map(|arg| arg.to_string()));
-    run_parsed_command_line(command_line, &command_and_args, &None, verbose)
+    run_parsed_command_line(command_line, &command_and_args, &None, &None, verbose)
 }
 
 fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperError>> {
@@ -248,13 +265,14 @@ fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperEr
 fn run_parsed_command_line(
     command_line: &str,
     command_and_args: &[String],
+    working_dir: &Option<String>,
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let command_name = &command_and_args[0];
     let args: Vec<&str> = command_and_args[1..].iter().map(AsRef::as_ref).collect();
-    if is_command_available(&command_name) {
-        run_command_with_env_vars(&command_name, &args, &None, env_vars, verbose)
+    if find_program(command_name, working_dir).is_some() {
+        run_command_with_env_vars(&command_name, &args, working_dir, env_vars, verbose)
     } else {
         println!(
             "{}",
@@ -330,7 +348,7 @@ pub fn run_command_with_env_vars(
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let mut command = Command::new(resolve_program(command_name));
+    let mut command = Command::new(resolve_program_in(command_name, working_dir));
     if args.len() > 0 {
         command.args(args);
     }
@@ -759,7 +777,7 @@ mod tests {
             ("! false", 0),
             ("tk-no-such-command --port 1", 127),
         ] {
-            let output = run_user_command_line(command_line, &env_vars, false).unwrap();
+            let output = run_user_command_line(command_line, &None, &env_vars, false).unwrap();
             assert_eq!(exit_code(&output.status), code, "{}", command_line);
         }
         // only for command lines of users, and tk tells which tool is missing for built-in ones

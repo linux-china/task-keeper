@@ -1,5 +1,5 @@
 use crate::command_utils::{
-    is_command_available, run_command_with_env_vars, run_user_command_line, CommandOutput,
+    find_program, run_command_with_env_vars, run_user_command_line, CommandOutput,
 };
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -9,6 +9,7 @@ use jsonc_parser::parse_to_serde_value;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +18,8 @@ pub struct Configuration {
     pub command: String,
     pub args: Option<Vec<String>>,
     pub env: Option<HashMap<String, String>>,
+    /// project root by default
+    pub cwd: Option<String>,
     pub use_new_terminal: Option<bool>,
     pub allow_concurrent_runs: Option<bool>,
 }
@@ -46,6 +49,132 @@ impl Configuration {
             format!("{} {}", self.command, args.join(" "))
         }
     }
+
+    /// Replace Zed variables in all fields like Zed, and make `cwd` absolute.
+    /// `lookup` returns the value of a variable, or `None` if it's not available.
+    fn resolve(
+        &self,
+        worktree_root: &str,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, Report<KeeperError>> {
+        let resolve = |value: &str| {
+            resolve_variables(value, lookup)
+                .map_err(|message| failed_to_run(format!("zed task '{}': {}", self.label, message)))
+        };
+        let mut args = vec![];
+        for arg in self.args.iter().flatten() {
+            let value = resolve(arg)?;
+            // Zed drops arguments without value, such as `${ZED_SELECTED_TEXT:}`
+            if !value.is_empty() || arg.is_empty() {
+                args.push(value);
+            }
+        }
+        let mut env = HashMap::new();
+        for (name, value) in self.env.iter().flatten() {
+            env.insert(name.clone(), resolve(value)?);
+        }
+        // available for scripts too
+        env.insert(WORKTREE_ROOT.to_owned(), worktree_root.to_owned());
+        let cwd = match &self.cwd {
+            Some(cwd) => {
+                let dir = Path::new(worktree_root).join(expand_home(&resolve(cwd)?));
+                Some(dir.to_string_lossy().to_string())
+            }
+            None => None,
+        };
+        Ok(Configuration {
+            command: resolve(self.command.trim())?,
+            args: Some(args),
+            env: Some(env),
+            cwd,
+            ..self.clone()
+        })
+    }
+}
+
+const WORKTREE_ROOT: &str = "ZED_WORKTREE_ROOT";
+
+/// Replace `$ZED_NAME`, `${ZED_NAME}` and `${ZED_NAME:default}`, even inside single quotes, as Zed does.
+/// Variables without value are refused, because shell expands them to empty strings,
+/// e.g. `rm -rf $ZED_DIRNAME/out` would remove `/out`. Other variables, such as `$HOME`, are left to shell.
+fn resolve_variables(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut resolved = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find('$') {
+        resolved.push_str(&rest[..start]);
+        let expression = &rest[start..];
+        let braced = expression.starts_with("${");
+        let name_start = if braced { 2 } else { 1 };
+        let name_end = expression[name_start..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map_or(expression.len(), |length| name_start + length);
+        let name = &expression[name_start..name_end];
+        rest = &expression[name_end..];
+        if !name.starts_with("ZED_") {
+            // variables in the default value of shell, such as `${OUT:-$ZED_DIRNAME}`, are resolved next
+            resolved.push_str(&expression[..name_end]);
+            continue;
+        }
+        let mut default = None;
+        if braced {
+            let end = find_closing_brace(rest).ok_or_else(|| format!("no closing brace of variable {}", name))?;
+            let modifier = &rest[..end];
+            rest = &rest[end + 1..];
+            default = modifier.strip_prefix(':').map(|text| text.strip_prefix('-').unwrap_or(text));
+            if default.is_none() && !modifier.is_empty() {
+                return Err(format!("'${{{}{}}}' is not supported by Zed", name, modifier));
+            }
+        }
+        match (lookup(name), default) {
+            (Some(text), _) => resolved.push_str(&text),
+            (None, Some(default)) => resolved.push_str(&resolve_variables(default, lookup)?),
+            (None, None) => {
+                return Err(format!(
+                    "variable {} is not available outside of Zed editor. Please run tk with this environment \
+                     variable, or use a default value in tasks.json: ${{{}:default}}",
+                    name, name
+                ));
+            }
+        }
+    }
+    resolved.push_str(rest);
+    Ok(resolved)
+}
+
+/// Find the brace closing a variable, whose default value may contain variables, such as `${ZED_FILE:${HOME}/a}`.
+fn find_closing_brace(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '{' if text[..index].ends_with('$') => depth += 1,
+            '}' if depth == 0 => return Some(index),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Value of a Zed variable. Those of the editor are taken from environment variables, which are set by Zed
+/// if tk itself is executed by a Zed task. Empty ones are as dangerous as missing ones.
+fn lookup_variable(name: &str, worktree_root: &str) -> Option<String> {
+    if name == WORKTREE_ROOT {
+        return Some(worktree_root.to_owned());
+    }
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// `~` is supported by Zed in `cwd` only.
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix('~'), dirs::home_dir()) {
+        (Some(""), Some(home)) => home,
+        (Some(rest), Some(home)) if rest.starts_with(std::path::is_separator) => home.join(&rest[1..]),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn failed_to_run(message: String) -> Report<KeeperError> {
+    KeeperError::FailedToRunTasks(message).into_report()
 }
 
 pub fn is_available() -> bool {
@@ -95,16 +224,25 @@ fn run_configuration(
     configuration: &Configuration,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let command_name = configuration.command.trim();
-    let args = configuration.args.as_deref().unwrap_or_default();
+    let worktree_root = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().to_string())
+        .change_context(KeeperError::FailedToRunTasks(configuration.label.clone()))?;
+    let task = configuration.resolve(&worktree_root, &|name| lookup_variable(name, &worktree_root))?;
+    if let Some(cwd) = task.cwd.as_deref().filter(|cwd| !Path::new(cwd).is_dir()) {
+        return Err(failed_to_run(format!(
+            "working directory '{}' of zed task '{}' does not exist",
+            cwd, task.label
+        )));
+    }
+    let args: Vec<&str> = task.args.iter().flatten().map(|s| s.as_str()).collect();
     if args.is_empty() {
-        return run_user_command_line(command_name, &configuration.env, verbose);
+        return run_user_command_line(&task.command, &task.cwd, &task.env, verbose);
     }
-    if command_name.contains(char::is_whitespace) || !is_command_available(command_name) {
-        return run_user_command_line(&configuration.command_line(), &configuration.env, verbose);
+    // the path of a program may contain spaces, such as that of the project
+    if find_program(&task.command, &task.cwd).is_none() {
+        return run_user_command_line(&task.command_line(), &task.cwd, &task.env, verbose);
     }
-    let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    run_command_with_env_vars(command_name, &args, &None, &configuration.env, verbose)
+    run_command_with_env_vars(&task.command, &args, &task.cwd, &task.env, verbose)
 }
 
 #[cfg(test)]
@@ -166,6 +304,102 @@ mod tests {
         for (command, args) in [("exec", [&["sh".to_owned()], &args[..]].concat()), ("exec sh", args.to_vec())] {
             let configuration = Configuration::new_command("exec", command, &args);
             assert!(run_configuration(&configuration, false).unwrap().status.success(), "{}", command);
+        }
+    }
+
+    /// Only `ZED_WORKTREE_ROOT` and `ZED_STEM` are available.
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "ZED_WORKTREE_ROOT" => Some("/my project".to_owned()),
+            "ZED_STEM" => Some("main".to_owned()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn test_resolve_variables() {
+        for (value, expected) in [
+            ("cd $ZED_WORKTREE_ROOT/a", "cd /my project/a"),
+            ("'${ZED_WORKTREE_ROOT}'/$ZED_STEM.rs", "'/my project'/main.rs"),
+            ("${ZED_STEM:lib}", "main"),
+            ("${ZED_FILE:src/main.rs}!", "src/main.rs!"),
+            ("${ZED_FILE:-src/main.rs}", "src/main.rs"),
+            ("[${ZED_SELECTED_TEXT:}]", "[]"),
+            ("${ZED_FILE:a:b}", "a:b"),
+            // variables in default values
+            ("${ZED_FILE:$ZED_WORKTREE_ROOT/${ZED_STEM}.rs}!", "/my project/main.rs!"),
+            ("${ZED_FILE:${HOME}/a}", "${HOME}/a"),
+            ("${OUT:-$ZED_WORKTREE_ROOT}/a", "${OUT:-/my project}/a"),
+            // left to shell
+            ("echo $HOME ${PORT:-80} $(date) $1 $$ $", "echo $HOME ${PORT:-80} $(date) $1 $$ $"),
+            ("$MY_ZED_FILE $ZEDFILE ZED_FILE", "$MY_ZED_FILE $ZEDFILE ZED_FILE"),
+            ("$名称 ${ZED_STEM}名称", "$名称 main名称"),
+        ] {
+            assert_eq!(resolve_variables(value, &lookup).as_deref(), Ok(expected), "{}", value);
+        }
+    }
+
+    #[test]
+    fn test_resolve_variables_unavailable() {
+        for (value, message) in [
+            ("rm -rf $ZED_DIRNAME/out", "variable ZED_DIRNAME"),
+            ("rm -rf ${ZED_DIRNAME}/out", "variable ZED_DIRNAME"),
+            ("$ZED_CUSTOM_RUST_PACKAGE", "variable ZED_CUSTOM_RUST_PACKAGE"),
+            ("$$ZED_FILE", "variable ZED_FILE"),
+            // not hidden by default values
+            ("${ZED_FILE:$ZED_DIRNAME/a}", "variable ZED_DIRNAME"),
+            ("${ZED_FILE:${ZED_DIRNAME}/a}", "variable ZED_DIRNAME"),
+            ("${OUT:-$ZED_DIRNAME}/a", "variable ZED_DIRNAME"),
+            ("${ZED_WORKTREE_ROOT%/*}", "'${ZED_WORKTREE_ROOT%/*}' is not supported"),
+            ("${ZED_WORKTREE_ROOT", "no closing brace of variable ZED_WORKTREE_ROOT"),
+        ] {
+            let error = resolve_variables(value, &lookup).unwrap_err();
+            assert!(error.contains(message), "{}: {}", value, error);
+        }
+    }
+
+    #[test]
+    fn test_resolve_configuration() {
+        let configuration: Configuration = serde_json::from_value(serde_json::json!({
+            "label": "$ZED_STEM",
+            "command": " $ZED_WORKTREE_ROOT/run.sh ",
+            "args": ["$ZED_STEM", "${ZED_SELECTED_TEXT:}", "", "$HOME"],
+            "env": {"NAME": "${ZED_FILE:none}", "ZED_WORKTREE_ROOT": "/other"},
+            "cwd": "sub"
+        }))
+        .unwrap();
+        let task = configuration.resolve("/my project", &lookup).unwrap();
+        assert_eq!(task.command, "/my project/run.sh");
+        assert_eq!(task.args.unwrap(), ["main", "", "$HOME"]);
+        let env = [("NAME", "none"), ("ZED_WORKTREE_ROOT", "/my project")];
+        assert_eq!(task.env.unwrap(), env.map(|(name, value)| (name.to_owned(), value.to_owned())).into());
+        assert_eq!(Path::new(&task.cwd.unwrap()), Path::new("/my project/sub"));
+    }
+
+    #[test]
+    fn test_resolve_configuration_unavailable() {
+        for (field, value) in [
+            ("command", serde_json::json!("echo $ZED_FILE")),
+            ("args", serde_json::json!(["$ZED_FILE"])),
+            ("env", serde_json::json!({"SECRET": "s3cret $ZED_FILE"})),
+            ("cwd", serde_json::json!("$ZED_FILE")),
+        ] {
+            let mut json = serde_json::json!({"label": "hello", "command": "echo"});
+            json[field] = value;
+            let configuration: Configuration = serde_json::from_value(json).unwrap();
+            let error = configuration.resolve("/my project", &lookup).unwrap_err().to_string();
+            assert!(error.contains("zed task 'hello': variable ZED_FILE"), "{}: {}", field, error);
+            assert!(!error.contains("s3cret"), "{}", error);
+        }
+    }
+
+    #[test]
+    fn test_expand_home() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/a"), home.join("a"));
+        for path in ["~a", "a/~", "/a", ""] {
+            assert_eq!(expand_home(path), PathBuf::from(path));
         }
     }
 

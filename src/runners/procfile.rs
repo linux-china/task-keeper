@@ -46,7 +46,7 @@ pub fn run_task(
         .iter()
         .find(|t| t.name == task)
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
-    run_user_command_line(&task.description, &None, verbose)
+    run_user_command_line(&task.description, &None, &None, verbose)
 }
 
 #[cfg(test)]

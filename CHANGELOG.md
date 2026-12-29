@@ -15,6 +15,9 @@
   longer hides the others
 - Procfile and Zed tasks: support command lines starting with a shell builtin, such as `web: exec gunicorn app:app`. A missing
   command is reported by the shell now, and the exit code is 127 instead of 1
+- Zed tasks: support `cwd`, `$ZED_WORKTREE_ROOT` and default values, such as `${ZED_FILE:src/main.rs}`. Variables of the
+  editor, such as `$ZED_DIRNAME`, are refused unless they are set as environment variables, instead of being expanded to
+  empty strings, which turned `rm -rf $ZED_DIRNAME/out` into `rm -rf /out`
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits
