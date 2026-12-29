@@ -15,6 +15,10 @@
   longer hides the others
 - Procfile and Zed tasks: support command lines starting with a shell builtin, such as `web: exec gunicorn app:app`. A missing
   command is reported by the shell now, and the exit code is 127 instead of 1
+- Procfile: set the environment variable `PORT` to 8000 if it's not set, so `${PORT}` and programs that read `PORT` by
+  themselves get it too, unless the command has its own default value, such as `${PORT:-5000}`. Variables such as
+  `$PORTAL_URL` are no longer broken
+- Procfile: ignore comments, such as `# web: old`. Process names consist of letters, digits, `_` and `-`, as in Heroku
 - Zed tasks: support `cwd`, `$ZED_WORKTREE_ROOT` and default values, such as `${ZED_FILE:src/main.rs}`. Variables of the
   editor, such as `$ZED_DIRNAME`, are refused unless they are set as environment variables, instead of being expanded to
   empty strings, which turned `rm -rf $ZED_DIRNAME/out` into `rm -rf /out`

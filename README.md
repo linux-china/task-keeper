@@ -66,7 +66,8 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/
 * cargo-make(Makefile.toml):  https://github.com/sagiegurari/cargo-make
 * JBang(jbang-catalog.json): https://www.jbang.dev/documentation/guide/latest/alias_catalogs.html
-* proc(Procfile): https://devcenter.heroku.com/articles/procfile
+* proc(Procfile): https://devcenter.heroku.com/articles/procfile . `PORT` is 8000 if it's not set, unless the command has its
+  own default value, such as `${PORT:-5000}`
 * Bun Shell(Taskfile.ts): https://bun.sh/docs/runtime/shell
 * usql(queries.sql): https://github.com/xo/usql/
 * Markdown(README.md): shell code block support
