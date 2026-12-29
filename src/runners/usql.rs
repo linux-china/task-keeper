@@ -3,9 +3,9 @@ use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
-use regex::Regex;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::env;
+use std::ops::Range;
 use which::which;
 
 pub fn is_available() -> bool {
@@ -73,50 +73,164 @@ fn create_task(task_name: &str, sql_lines: &[&str]) -> Task {
     task!(task_name, "usql", "", "", Some(sql_lines.join("\n")))
 }
 
-/// 提取 SQL 中的 `:xx` 形式的参数名称
-fn extract_sql_parameters(sql: &str) -> Vec<String> {
-    let re = Regex::new(r":([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
-    let mut seen = HashSet::new();
-    let mut params = Vec::new();
-    for cap in re.captures_iter(sql) {
-        let param_name = cap.get(1).unwrap().as_str().to_string();
-        if seen.insert(param_name.clone()) {
-            params.push(param_name);
+/// 因数据库而异、会影响参数识别的 SQL 词法规则
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SqlSyntax {
+    /// 单引号、双引号字符串中用反斜杠转义，例如 `'it\'s'`
+    backslash_escapes: bool,
+    /// `#` 开始单行注释。PostgreSQL 的 `#>`、`#>>` 是运算符，不能一概视为注释
+    hash_comments: bool,
+}
+
+impl SqlSyntax {
+    /// 根据 DSN 的 scheme 判断，别名和规则与 usql 一致，未列出的数据库使用标准 SQL 规则
+    fn from_dsn(dsn_url: &str) -> Self {
+        let scheme = dsn_url.split([':', '+']).next().unwrap_or_default();
+        let (backslash_escapes, hash_comments) = match scheme.to_ascii_lowercase().as_str() {
+            "mysql" | "my" | "mariadb" | "maria" | "percona" | "aurora" | "memsql" | "me"
+            | "tidb" | "ti" | "vitess" | "vt" | "bigquery" | "bq" | "clickhouse" | "ch" => {
+                (true, true)
+            }
+            "databricks" | "databrick" | "bricks" | "brick" | "br" | "hive" | "hive2" | "hi"
+            | "impala" | "im" | "redshift" | "rs" | "snowflake" | "sf" => (true, false),
+            _ => (false, false),
+        };
+        SqlSyntax {
+            backslash_escapes,
+            hash_comments,
         }
     }
-    params
 }
 
-/// 使用给定的参数值替换 SQL 中的占位符
-fn replace_sql_with_values(sql: &str, params: &[String], values: &[String]) -> String {
-    let mut result = sql.to_string();
-    for (param, value) in params.iter().zip(values.iter()) {
-        let placeholder = format!(":{}", param);
-        let replacement = format!("'{}'", value.replace("'", "''"));
-        result = result.replace(&placeholder, &replacement);
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// 从左到右扫描一次，返回 SQL 中每个 `:xx` 形式的参数的位置（含冒号）。
+/// 跳过字符串、带引号的标识符、注释、`::` 类型转换和 `\:` 转义。
+/// 分隔符都是 ASCII 字符，按字节扫描不会切断 UTF-8 字符
+fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<Range<usize>> {
+    let bytes = sql.as_bytes();
+    let mut ranges = vec![];
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let next = bytes.get(pos + 1).copied();
+        pos = match bytes[pos] {
+            quote @ (b'\'' | b'"' | b'`') => {
+                let backslash_escapes = match quote {
+                    b'\'' => syntax.backslash_escapes || is_escape_string(bytes, pos),
+                    b'"' => syntax.backslash_escapes,
+                    _ => false,
+                };
+                skip_quoted(bytes, pos, backslash_escapes)
+            }
+            b'$' => skip_dollar_quoted(sql, pos),
+            b'-' if next == Some(b'-') => skip_past(sql, pos + 2, "\n"),
+            b'#' if syntax.hash_comments => skip_past(sql, pos + 1, "\n"),
+            b'/' if next == Some(b'*') => skip_past(sql, pos + 2, "*/"),
+            b':' if next == Some(b':') => pos + 2,
+            b'\\' if next == Some(b':') => pos + 2,
+            b':' if next.is_some_and(|b| is_identifier_byte(b) && !b.is_ascii_digit()) => {
+                let end = skip_identifier(bytes, pos + 1);
+                ranges.push(pos..end);
+                end
+            }
+            _ => pos + 1,
+        };
     }
-    result
+    ranges
 }
 
-/// 使用自定义输入提供者替换 SQL 中的占位符
-/// `input_provider` 接收参数名，返回对应的值
-fn replace_sql_parameters_with_provider<F>(sql: &str, input_provider: F) -> String
+/// 返回 `start` 之后首个 `delimiter` 的结束位置，找不到则返回 SQL 末尾
+fn skip_past(sql: &str, start: usize, delimiter: &str) -> usize {
+    sql[start..]
+        .find(delimiter)
+        .map_or(sql.len(), |offset| start + offset + delimiter.len())
+}
+
+fn skip_identifier(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|b| !is_identifier_byte(*b))
+        .map_or(bytes.len(), |offset| start + offset)
+}
+
+/// 返回 `start` 处引号对应的结束位置。双写的引号（`''`）相当于两个相邻的字符串，无需特殊处理
+fn skip_quoted(bytes: &[u8], start: usize, backslash_escapes: bool) -> usize {
+    let mut pos = start + 1;
+    while pos < bytes.len() {
+        if bytes[pos] == bytes[start] {
+            return pos + 1;
+        }
+        pos += if backslash_escapes && bytes[pos] == b'\\' {
+            2
+        } else {
+            1
+        };
+    }
+    bytes.len()
+}
+
+/// `quote_pos` 处的引号是否属于 PostgreSQL 的 `E'...'` 字符串，这类字符串总是支持反斜杠转义
+fn is_escape_string(bytes: &[u8], quote_pos: usize) -> bool {
+    match bytes[..quote_pos] {
+        [.., before, b'e' | b'E'] => !is_identifier_byte(before),
+        [b'e' | b'E'] => true,
+        _ => false,
+    }
+}
+
+/// 跳过 `$$...$$`、`$tag$...$tag$` 字符串。`v$session`、`$1` 等不是字符串，只跳过 `$`
+fn skip_dollar_quoted(sql: &str, start: usize) -> usize {
+    let bytes = sql.as_bytes();
+    let inside_identifier = start > 0 && is_identifier_byte(bytes[start - 1]);
+    let tag_end = skip_identifier(bytes, start + 1);
+    if inside_identifier
+        || bytes[start + 1..].first().is_some_and(u8::is_ascii_digit)
+        || bytes.get(tag_end) != Some(&b'$')
+    {
+        return start + 1;
+    }
+    skip_past(sql, tag_end + 1, &sql[start..=tag_end])
+}
+
+/// 将 SQL 中的参数替换为字符串字面量，同名参数只获取一次值。
+/// `input_provider` 接收参数名，返回对应的值，失败时中止替换
+fn replace_sql_parameters_with_provider<F, E>(
+    sql: &str,
+    syntax: SqlSyntax,
+    mut input_provider: F,
+) -> Result<String, E>
 where
-    F: Fn(&str) -> String,
+    F: FnMut(&str) -> Result<String, E>,
 {
-    let params = extract_sql_parameters(sql);
-    if params.is_empty() {
-        return sql.to_string();
+    let mut literals: HashMap<&str, String> = HashMap::new();
+    let mut result = String::with_capacity(sql.len());
+    let mut copied = 0;
+    for range in find_sql_parameters(sql, syntax) {
+        let param = &sql[range.start + 1..range.end];
+        if !literals.contains_key(param) {
+            let value = input_provider(param)?;
+            literals.insert(param, format!("'{}'", value.replace('\'', "''")));
+        }
+        result.push_str(&sql[copied..range.start]);
+        result.push_str(&literals[param]);
+        copied = range.end;
     }
-    let values: Vec<String> = params.iter().map(|param| input_provider(param)).collect();
-    replace_sql_with_values(sql, &params, &values)
+    result.push_str(&sql[copied..]);
+    Ok(result)
 }
 
-/// 提示用户输入参数值并替换 SQL 中的占位符
-fn replace_sql_parameters(sql: &str) -> String {
-    replace_sql_parameters_with_provider(sql, |param| {
+/// 提示用户输入参数值并替换 SQL 中的占位符。读取失败（EOF、没有终端）时返回错误，不能用空值执行 SQL
+fn replace_sql_parameters(sql: &str, syntax: SqlSyntax) -> Result<String, Report<KeeperError>> {
+    replace_sql_parameters_with_provider(sql, syntax, |param| {
         let prompt = format!("Please input value for '{}': ", param);
-        rprompt::prompt_reply(&prompt).unwrap_or_default()
+        rprompt::prompt_reply(&prompt).map_err(|err| {
+            Report::new(KeeperError::FailedToRunTasks(format!(
+                "no value for SQL parameter '{}': {}",
+                param, err
+            )))
+        })
     })
 }
 
@@ -138,7 +252,7 @@ pub fn run_task(
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
     let sql = task.code_block.clone().unwrap();
     // 提取 SQL 中的 `:xx` 形式的所有参数，提示用户输入，然后进行替换
-    let sql = replace_sql_parameters(&sql);
+    let sql = replace_sql_parameters(&sql, SqlSyntax::from_dsn(&dns_url))?;
     let mut args = vec![];
     args.extend(global_args);
     args.extend(task_args);
@@ -257,88 +371,177 @@ SELECT version();
         }
     }
 
-    #[test]
-    fn test_extract_sql_parameters() {
-        // 测试基本参数提取
-        let sql = "SELECT * FROM users WHERE name = :name AND age > :age";
-        let params = extract_sql_parameters(sql);
-        assert_eq!(params, vec!["name", "age"]);
+    const STANDARD: SqlSyntax = SqlSyntax {
+        backslash_escapes: false,
+        hash_comments: false,
+    };
+    const MYSQL: SqlSyntax = SqlSyntax {
+        backslash_escapes: true,
+        hash_comments: true,
+    };
 
-        // 测试无参数的 SQL
-        let sql_no_params = "SELECT * FROM users";
-        let params_empty = extract_sql_parameters(sql_no_params);
-        assert!(params_empty.is_empty());
+    /// 返回 SQL 中的参数名，按出现顺序，不去重
+    fn param_names(sql: &str, syntax: SqlSyntax) -> Vec<&str> {
+        find_sql_parameters(sql, syntax)
+            .into_iter()
+            .map(|range| &sql[range.start + 1..range.end])
+            .collect()
+    }
 
-        // 测试重复参数（应该去重）
-        let sql_dup = "SELECT * FROM users WHERE name = :name OR nickname = :name";
-        let params_dup = extract_sql_parameters(sql_dup);
-        assert_eq!(params_dup, vec!["name"]);
-
-        // 测试下划线参数名
-        let sql_underscore = "SELECT * FROM users WHERE user_id = :user_id";
-        let params_underscore = extract_sql_parameters(sql_underscore);
-        assert_eq!(params_underscore, vec!["user_id"]);
+    /// 使用给定的参数值替换，SQL 中出现未提供的参数时 panic
+    fn replace(sql: &str, values: &[(&str, &str)]) -> String {
+        replace_sql_parameters_with_provider(sql, STANDARD, |param| {
+            let (_, value) = values
+                .iter()
+                .find(|(name, _)| *name == param)
+                .unwrap_or_else(|| panic!("unexpected parameter: {}", param));
+            Ok::<_, String>(value.to_string())
+        })
+        .unwrap()
     }
 
     #[test]
-    fn test_replace_sql_with_values() {
-        // 测试基本替换
-        let sql = "SELECT * FROM users WHERE name = :name AND age > :age";
-        let params = vec!["name".to_string(), "age".to_string()];
-        let values = vec!["Alice".to_string(), "25".to_string()];
-        let result = replace_sql_with_values(sql, &params, &values);
+    fn test_find_sql_parameters() {
         assert_eq!(
-            result,
+            param_names(
+                "SELECT * FROM users WHERE name = :name AND age > :age",
+                STANDARD
+            ),
+            vec!["name", "age"]
+        );
+        assert!(param_names("SELECT * FROM users", STANDARD).is_empty());
+        // 完整标识符匹配，参数可以紧邻其他符号或位于末尾
+        assert_eq!(
+            param_names("f(:user,:user_id,:_a1)+:user", STANDARD),
+            vec!["user", "user_id", "_a1", "user"]
+        );
+        // 类型转换、转义的冒号、数组切片、赋值和末尾的冒号都不是参数
+        assert_eq!(
+            param_names(
+                r"SELECT d::text, :a::int, x\:b, arr[1:2], @v := 1 :",
+                STANDARD
+            ),
+            vec!["a"]
+        );
+    }
+
+    #[test]
+    fn test_find_sql_parameters_skips_strings_and_comments() {
+        for sql in [
+            "'HH24:MI:SS'",
+            "'it''s :x'",
+            "\":x\"",
+            "`:x`",
+            "$$ it's :x $$",
+            "$fn$ $$ :x $$ $fn$",
+            r"E'it\'s :x'",
+            "-- don't use :x\n",
+            "/* don't\n use :x */",
+            "'用户 :x'",
+        ] {
+            // 跳过的内容不能影响后面的参数
+            let sql = format!("SELECT {} , :y", sql);
+            assert_eq!(param_names(&sql, STANDARD), vec!["y"], "{}", sql);
+        }
+        // 没有结束的字符串和注释：不 panic，其余内容不替换
+        for sql in ["':x", "\":x", "/* :x", "-- :x", "$$ :x", r"E':x\"] {
+            assert!(param_names(sql, STANDARD).is_empty(), "{}", sql);
+        }
+        // `$` 不一定是字符串的开始
+        assert_eq!(
+            param_names("SELECT $1, :a FROM v$session$x, :b, $", STANDARD),
+            vec!["a", "b"]
+        );
+    }
+
+    #[test]
+    fn test_find_sql_parameters_by_syntax() {
+        // 标准 SQL 中反斜杠是普通字符，`#` 可以是运算符
+        assert_eq!(
+            param_names(r"a LIKE :a ESCAPE '\' AND b #> ':x' = :b", STANDARD),
+            vec!["a", "b"]
+        );
+        assert_eq!(
+            param_names("a = 'it\\'s :x' # don't use :x\n AND b = :b", MYSQL),
+            vec!["b"]
+        );
+        for (dsn, syntax) in [
+            ("mysql://root@localhost/demo", MYSQL),
+            ("MariaDB://root@localhost/demo", MYSQL),
+            ("my+unix:/tmp/mysql.sock/demo", MYSQL),
+            ("postgres://localhost/demo", STANDARD),
+            ("sqlite://demo.sqlite3", STANDARD),
+            ("duckdb::memory:", STANDARD),
+            ("", STANDARD),
+        ] {
+            assert_eq!(SqlSyntax::from_dsn(dsn), syntax, "{}", dsn);
+        }
+        assert_eq!(
+            SqlSyntax::from_dsn("snowflake://demo"),
+            SqlSyntax {
+                backslash_escapes: true,
+                hash_comments: false
+            }
+        );
+    }
+
+    #[test]
+    fn test_replace_sql_parameters() {
+        assert_eq!(
+            replace(
+                "SELECT * FROM users WHERE name = :name AND age > :age",
+                &[("name", "Alice"), ("age", "25")]
+            ),
             "SELECT * FROM users WHERE name = 'Alice' AND age > '25'"
         );
-
-        // 测试单引号转义
-        let sql_quote = "SELECT * FROM users WHERE name = :name";
-        let params_quote = vec!["name".to_string()];
-        let values_quote = vec!["O'Brien".to_string()];
-        let result_quote = replace_sql_with_values(sql_quote, &params_quote, &values_quote);
-        assert_eq!(result_quote, "SELECT * FROM users WHERE name = 'O''Brien'");
-
-        // 测试无参数的 SQL
-        let sql_no_params = "SELECT * FROM users";
-        let result_no_params = replace_sql_with_values(sql_no_params, &[], &[]);
-        assert_eq!(result_no_params, "SELECT * FROM users");
-
-        // 测试重复参数的替换
-        let sql_dup = "SELECT * FROM users WHERE name = :name OR nickname = :name";
-        let params_dup = vec!["name".to_string()];
-        let values_dup = vec!["test".to_string()];
-        let result_dup = replace_sql_with_values(sql_dup, &params_dup, &values_dup);
+        assert_eq!(replace("SELECT * FROM users", &[]), "SELECT * FROM users");
+        // 单引号转义
         assert_eq!(
-            result_dup,
-            "SELECT * FROM users WHERE name = 'test' OR nickname = 'test'"
+            replace("name = :name", &[("name", "O'Brien")]),
+            "name = 'O''Brien'"
+        );
+        // 前缀相同的参数、类型转换
+        assert_eq!(
+            replace(
+                "WHERE user=:user AND user_id=:user_id AND d::text = 1",
+                &[("user", "u"), ("user_id", "7")]
+            ),
+            "WHERE user='u' AND user_id='7' AND d::text = 1"
+        );
+        // 值中的 `:xx` 不会被再次替换
+        assert_eq!(
+            replace("a = :a AND b = :b", &[("a", ":b"), ("b", ":a")]),
+            "a = ':b' AND b = ':a'"
+        );
+        // 多字节字符保持不变
+        assert_eq!(
+            replace("姓名 = :name -- 按姓名:name 查询", &[("name", "张三")]),
+            "姓名 = '张三' -- 按姓名:name 查询"
         );
     }
 
     #[test]
-    fn test_replace_sql_parameters_with_provider() {
-        // 测试基本替换 - 使用模拟输入
-        let sql = "SELECT * FROM users WHERE name = :name AND age > :age";
-        let mock_inputs = std::collections::HashMap::from([
-            ("name", "Alice"),
-            ("age", "25"),
-        ]);
-        let sql_replaced = replace_sql_parameters_with_provider(sql, |param| {
-            mock_inputs.get(param).unwrap_or(&"").to_string()
+    fn test_replace_sql_parameters_input() {
+        // 同名参数只询问一次
+        let mut asked = vec![];
+        let sql = replace_sql_parameters_with_provider(
+            "name = :name OR age = :age OR nickname = :name",
+            STANDARD,
+            |param| {
+                asked.push(param.to_string());
+                Ok::<_, String>("x".to_string())
+            },
+        );
+        assert_eq!(sql.unwrap(), "name = 'x' OR age = 'x' OR nickname = 'x'");
+        assert_eq!(asked, vec!["name", "age"]);
+
+        // 读取失败时立即中止，不再询问后面的参数
+        let mut asked = vec![];
+        let sql = replace_sql_parameters_with_provider("a = :a AND b = :b", STANDARD, |param| {
+            asked.push(param.to_string());
+            Err("EOF")
         });
-        assert_eq!(
-            sql_replaced,
-            "SELECT * FROM users WHERE name = 'Alice' AND age > '25'"
-        );
-    
-        // 测试无参数的 SQL
-        let sql_no_params = "SELECT * FROM users";
-        let result_no_params = replace_sql_parameters_with_provider(sql_no_params, |_| String::new());
-        assert_eq!(result_no_params, "SELECT * FROM users");
-    
-        // 测试单引号转义
-        let sql_quote = "SELECT * FROM users WHERE name = :name";
-        let result_quote = replace_sql_parameters_with_provider(sql_quote, |_| "O'Brien".to_string());
-        assert_eq!(result_quote, "SELECT * FROM users WHERE name = 'O''Brien'");
+        assert_eq!(sql, Err("EOF"));
+        assert_eq!(asked, vec!["a"]);
     }
 }
