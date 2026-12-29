@@ -112,6 +112,7 @@ vendor/
 composer.lock
 .venv/
 uv.lock
+/review.md
 
 ##########
 # DEVENV #      
