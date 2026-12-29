@@ -13,6 +13,13 @@
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
 - VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
   longer hides the others
+- Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
+- Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
+  if they should run after `tk` exits
+- Notification: save outputs of all steps for uvs `chain`, `self-update` of Gradle, and `build` of CMake and Meson, instead
+  of the last one only. A failure to configure CMake or Meson is reported too
+- Notification: empty `TK_TASK_ID` is the same as unset
+- Fix outputs of uvs `chain` printed twice by `--verbose` with `TK_TASK_ID`
 
 ## 0.35.7 - 2026-11-16
 

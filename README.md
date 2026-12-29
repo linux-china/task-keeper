@@ -463,6 +463,10 @@ including the command line after double dash, such as `tk -- npm run build`.
       Please set it for other services that don't accept path-style requests.
 
 If notification fails, the reason is printed to stderr, and the exit code is still that of the task.
+A service that doesn't respond is given up after 30 seconds, or longer for uploading more than 1 MB of output.
+
+If a task starts a server in the background, please redirect its output to a file, such as `server > server.log 2>&1 &`.
+Otherwise the server is terminated when it prints anything after `tk` exits, because its output is read by `tk`.
 
 If a task calls `tk` again, no notification is sent for the inner tasks, because their output is part of the task's
 output. Please set another `TK_TASK_ID` for the inner `tk` if you want it.

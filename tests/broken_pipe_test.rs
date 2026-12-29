@@ -59,6 +59,16 @@ fn test_intercepted_process_finishes() {
 }
 
 #[test]
+fn test_background_process_prints_when_tk_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    // output of `yes` is still printed after the task is finished, and it should not terminate tk
+    let mut command = Command::new("env");
+    command.args(["TK_TASK_ID=1", env!("CARGO_BIN_EXE_tk"), "--", "sh", "-c", "yes & exit 3"]);
+    let output = run_with_closed_stdout(&mut command, dir.path());
+    assert_eq!(output.status.code(), Some(3), "{:?}", output);
+}
+
+#[test]
 fn test_stdin_closed_by_process() {
     let dir = tempfile::tempdir().unwrap();
     // `node` exits before reading the code block, which is larger than the pipe buffer

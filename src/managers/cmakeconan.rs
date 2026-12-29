@@ -68,14 +68,15 @@ pub fn run_task(
     args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
+    // if it fails, the caller reports the failure and its exit code
+    let mut configured = CommandOutput::default();
     if task == "build" {
         if !std::env::current_dir()
             .map(|dir| dir.join(DEBUG_DIR).exists())
             .unwrap_or(false)
         {
             // run compile first
-            run_command_line(get_task_command_map().get("compile").unwrap(), verbose)?
-                .ensure_success(task)?;
+            configured = run_command_line(get_task_command_map().get("compile").unwrap(), verbose)?;
         }
     } else if task == "release" {
         // build type is chosen when configuring, and the directory given by CMAKE_BINARY_DIR
@@ -84,10 +85,10 @@ pub fn run_task(
             "cmake -B {} -DCMAKE_BUILD_TYPE=Release",
             get_build_dir(RELEASE_DIR)
         );
-        run_command_line(&configure, verbose)?.ensure_success(task)?;
+        configured = run_command_line(&configure, verbose)?;
     }
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line_with_args(command_line, args, verbose)
+        configured.and_then(|| run_command_line_with_args(command_line, args, verbose))
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),

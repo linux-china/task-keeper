@@ -8,8 +8,11 @@ use std::io;
 use std::io::{Read, Write};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use which::which;
 
+#[derive(Default)]
 pub struct CommandOutput {
     pub status: ExitStatus,
     pub stdout: Option<String>,
@@ -31,6 +34,27 @@ impl CommandOutput {
                 String::from_utf8(output.stderr).ok()
             },
         }
+    }
+
+    /// Run the next step of the same task if this one succeeds. The outputs are joined,
+    /// and the status is that of the last executed step.
+    pub fn and_then(
+        self,
+        next_step: impl FnOnce() -> Result<CommandOutput, Report<KeeperError>>,
+    ) -> Result<CommandOutput, Report<KeeperError>> {
+        if !self.status.success() {
+            return Ok(self);
+        }
+        let next = next_step()?;
+        let join = |first: Option<String>, second: Option<String>| match (first, second) {
+            (Some(first), Some(second)) => Some(first + &second),
+            (first, second) => first.or(second),
+        };
+        Ok(CommandOutput {
+            status: next.status,
+            stdout: join(self.stdout, next.stdout),
+            stderr: join(self.stderr, next.stderr),
+        })
     }
 
     /// Turn a non-zero exit status into `KeeperError::TaskFailed` carrying the exit code.
@@ -449,6 +473,18 @@ fn starts_with_env_assignment(first_arg: &str) -> bool {
     }
 }
 
+/// How long to wait for more output after the process exits. The output usually ends at once, but processes
+/// started in the background keep it open: `tee` of `exec > >(tee build.log)` for a moment, or a server forever.
+const OUTPUT_GRACE_PERIOD: Duration = Duration::from_millis(500);
+
+/// Reading takes no time if there is any output in the pipe, so the pipe is empty after this period.
+const EMPTY_PIPE_PERIOD: Duration = Duration::from_millis(100);
+
+/// No pipe holds more than this: it's 64 KB by default, or 1 MB on Linux with memory pages of 64 KB.
+const MAX_PIPE_CAPACITY: usize = 1024 * 1024;
+
+/// Run the command, print its output as soon as it arrives, and collect the output for notification.
+/// It returns soon after the process exits, even if background processes started by it still hold the output.
 pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<KeeperError>> {
     let _guard = RunningChildGuard::new();
     let mut child = command
@@ -457,42 +493,133 @@ pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<K
         .stderr(Stdio::piped())
         .spawn()
         .change_context(KeeperError::FailedToRunTasks(describe_command(command)))?;
-    // Create threads to handle both streams
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let stdout_thread = std::thread::spawn(move || forward_output(stdout, unbuffered_stdout()));
-    let stderr_thread = std::thread::spawn(move || forward_output(stderr, io::stderr()));
-
-    let output = stdout_thread.join().unwrap();
-    let error = stderr_thread.join().unwrap();
+    let stdout = OutputCollector::start(child.stdout.take().unwrap(), unbuffered_stdout);
+    let stderr = OutputCollector::start(child.stderr.take().unwrap(), io::stderr);
 
     let status = child.wait().unwrap();
+    let deadline = Instant::now() + OUTPUT_GRACE_PERIOD;
+    stdout.process_exited();
+    stderr.process_exited();
+    let (output, stdout_ended) = stdout.finish(deadline);
+    let (error, stderr_ended) = stderr.finish(deadline);
+    if !stdout_ended || !stderr_ended {
+        // no `eprintln!`, which panics if stderr is closed and SIGPIPE is ignored
+        let _ = writeln!(
+            io::stderr(),
+            "{} background processes are still running, and their output is not saved any more. \
+             Please redirect it to a file if they should run after tk exits.",
+            "[tk] Warning:".bold().yellow()
+        );
+    }
+    let non_empty = |text: String| (!text.is_empty()).then_some(text);
     Ok(CommandOutput {
         status,
-        stdout: if output.is_empty() {
-            None
-        } else {
-            Some(output)
-        },
-        stderr: if error.is_empty() { None } else { Some(error) },
+        stdout: non_empty(output),
+        stderr: non_empty(error),
     })
 }
 
-/// Print output of the process to console as soon as it arrives, and collect all of it.
-/// Failures of printing are ignored, e.g. the reader of `tk hello | head -1` exits early,
-/// because the process should finish and its output is still required by the notification.
-fn forward_output(mut output: impl Read, mut console: impl Write) -> String {
-    let mut output_bytes = Vec::new();
-    let mut buffer = [0; 8192];
-    while let Ok(n) = output.read(&mut buffer) {
-        if n == 0 {
-            break;
-        }
-        let content = &buffer[..n];
-        let _ = console.write_all(content).and_then(|_| console.flush());
-        output_bytes.extend_from_slice(content);
+/// Collects output of a process, which is printed by a thread. If background processes still hold the output
+/// when it's finished, the thread goes on printing until tk exits, because they are terminated by SIGPIPE
+/// if nobody reads their output, e.g. a server started by the first task and used by the second one.
+#[derive(Default)]
+struct OutputCollector {
+    state: Mutex<OutputState>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct OutputState {
+    /// Output that is already printed
+    content: Vec<u8>,
+    /// All processes closed the output
+    ended: bool,
+    /// The thread is waiting for output since then, and `None` while it's printing
+    reading_since: Option<Instant>,
+    /// Size of the output printed after the process exited, and `None` if it's running
+    size_after_exit: Option<usize>,
+    /// The pipe was empty after the process exited, so all of its own output is printed
+    drained: bool,
+    /// The output is finished, and nothing is collected any more
+    finished: bool,
+}
+
+impl OutputCollector {
+    /// Start a thread to print and collect the output.
+    fn start<W: Write + 'static>(output: impl Read + Send + 'static, console: fn() -> W) -> Arc<Self> {
+        let collector = Arc::new(OutputCollector::default());
+        let thread_collector = collector.clone();
+        std::thread::spawn(move || {
+            // the thread may outlive `SigpipeIgnoredGuard`, and writing should not terminate tk
+            block_sigpipe();
+            thread_collector.forward(output, console());
+        });
+        collector
     }
-    String::from_utf8_lossy(&output_bytes).to_string()
+
+    /// Print output of the process to console as soon as it arrives, and collect all of it.
+    /// Failures of printing are ignored, e.g. the reader of `tk hello | head -1` exits early,
+    /// because the process should finish and its output is still required by the notification.
+    fn forward(&self, mut output: impl Read, mut console: impl Write) {
+        let mut buffer = [0; 8192];
+        loop {
+            let exited = {
+                let mut state = self.state.lock().unwrap();
+                state.reading_since = Some(Instant::now());
+                state.size_after_exit.is_some()
+            };
+            let size = output.read(&mut buffer).unwrap_or(0);
+            self.state.lock().unwrap().reading_since = None;
+            if size == 0 {
+                break;
+            }
+            let content = &buffer[..size];
+            let _ = console.write_all(content).and_then(|_| console.flush());
+            let mut state = self.state.lock().unwrap();
+            if !state.finished {
+                state.content.extend_from_slice(content);
+            }
+            if let Some(size_after_exit) = &mut state.size_after_exit {
+                *size_after_exit += size;
+                // reading less than requested means that nothing is left in the pipe
+                state.drained |= *size_after_exit >= MAX_PIPE_CAPACITY || exited && size < buffer.len();
+            }
+        }
+        self.state.lock().unwrap().ended = true;
+        self.ended.notify_all();
+    }
+
+    fn process_exited(&self) {
+        self.state.lock().unwrap().size_after_exit = Some(0);
+    }
+
+    /// Wait for the end of the output, and return the output and whether it's ended.
+    /// After the deadline, wait only until the output of the process itself is printed, which may take a while
+    /// if the console is slow, such as `tk hello | less`.
+    fn finish(&self, deadline: Instant) -> (String, bool) {
+        let mut state = self.state.lock().unwrap();
+        while !state.ended {
+            let empty = state.reading_since.is_some_and(|since| since.elapsed() >= EMPTY_PIPE_PERIOD);
+            if Instant::now() >= deadline && (state.drained || empty) {
+                break;
+            }
+            state = self.ended.wait_timeout(state, Duration::from_millis(20)).unwrap().0;
+        }
+        state.finished = true;
+        let content = std::mem::take(&mut state.content);
+        (String::from_utf8_lossy(&content).to_string(), state.ended)
+    }
+}
+
+/// Block SIGPIPE for the current thread, so that writing to a closed pipe always returns an error.
+fn block_sigpipe() {
+    #[cfg(unix)]
+    unsafe {
+        let mut signals = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        libc::sigaddset(&mut signals, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+    }
 }
 
 /// Print a line to stdout. Unlike `println!`, it never panics if stdout is closed while other processes
@@ -694,10 +821,41 @@ mod tests {
         }
         // larger than the buffer, and all of it is collected
         let content = "hello\n".repeat(10_000);
-        assert_eq!(forward_output(content.as_bytes(), ClosedConsole), content);
+        let forward = |console: &mut dyn Write| {
+            let collector = OutputCollector::default();
+            collector.forward(content.as_bytes(), console);
+            collector.finish(Instant::now())
+        };
+        assert_eq!(forward(&mut ClosedConsole), (content.clone(), true));
         let mut console = Vec::new();
-        assert_eq!(forward_output(content.as_bytes(), &mut console), content);
+        assert_eq!(forward(&mut console), (content.clone(), true));
         assert_eq!(console, content.as_bytes());
+    }
+
+    #[test]
+    fn test_and_then() {
+        let output = |stdout: Option<&str>, stderr: Option<&str>| CommandOutput {
+            status: ExitStatus::default(),
+            stdout: stdout.map(str::to_owned),
+            stderr: stderr.map(str::to_owned),
+        };
+        let joined = CommandOutput::default()
+            .and_then(|| Ok(output(Some("1\n"), None)))
+            .and_then(|first| first.and_then(|| Ok(output(Some("2\n"), Some("e2\n")))))
+            .and_then(|second| second.and_then(|| Ok(output(None, Some("e3\n")))))
+            .unwrap();
+        assert_eq!(joined.stdout.as_deref(), Some("1\n2\n"));
+        assert_eq!(joined.stderr.as_deref(), Some("e2\ne3\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_and_then_stops_at_failure() {
+        let step = |script: &str| intercept_output(Command::new("sh").args(["-c", script]));
+        let output = step("echo 1").unwrap().and_then(|| step("echo 2; exit 3")).unwrap();
+        let output = output.and_then(|| panic!("executed after the failed step")).unwrap();
+        assert_eq!(exit_code(&output.status), 3);
+        assert_eq!(output.stdout.as_deref(), Some("1\n2\n"));
     }
 
     #[test]

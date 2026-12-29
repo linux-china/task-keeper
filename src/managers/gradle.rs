@@ -111,14 +111,12 @@ pub fn run_task(
                 verbose,
             )
         } else if task == "self-update" {
-            let output = run_command_line_with_args(command_line, args, verbose)?;
-            if !output.status.success() {
-                // the caller reports the failure and its exit code
-                return Ok(output);
-            }
-            let gradle_command = get_gradle_command();
-            // download new gradle; the wrapper files are generated again, so the same options are required
-            run_command_line_with_args(&format!("{} :wrapper", gradle_command), args, verbose)
+            // if it fails, the caller reports the failure and its exit code
+            run_command_line_with_args(command_line, args, verbose)?.and_then(|| {
+                let gradle_command = get_gradle_command();
+                // download new gradle; the wrapper files are generated again, so the same options are required
+                run_command_line_with_args(&format!("{} :wrapper", gradle_command), args, verbose)
+            })
         } else {
             run_command_line_with_args(command_line, args, verbose)
         }

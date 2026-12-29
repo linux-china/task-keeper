@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
@@ -83,10 +84,11 @@ fn handle_nats(stream: TcpStream, received: &Received) {
     }
 }
 
-/// Run tk with `TK_TASK_ID=id1` in a directory with tasks in README.md.
+/// Run tk with `TK_TASK_ID=id1` in a directory with tasks of README.md, VS Code, uvs and CMake.
 fn run_tk(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     write_tasks(dir.path());
+    let path = format!("{}:{}", dir.path().join("bin").display(), std::env::var("PATH").unwrap());
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
     // the tests may be run by tk with notifications enabled
     for name in ["TK_REPORTED_TASK_ID", "S3_BUCKET", "S3_REGION", "S3_VIRTUAL_STYLE", "NATS_URL"] {
@@ -96,6 +98,8 @@ fn run_tk(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
         .args(args)
         .current_dir(dir.path())
         .env("HOME", dir.path())
+        .env("PATH", path)
+        .env_remove("CMAKE_BINARY_DIR")
         .env("NO_PROXY", "*")
         .env("TK", env!("CARGO_BIN_EXE_tk"))
         .env("TK_TASK_ID", "id1")
@@ -122,6 +126,23 @@ fn write_tasks(dir: &Path) {
         {"label": "vs-gen", "type": "shell", "command": "echo out-gen"}
     ]}"#;
     std::fs::write(dir.join(".vscode/tasks.json"), vscode_tasks).unwrap();
+    let scripts = r#"
+[tool.rye.scripts]
+one = ["sh", "-c", "echo out-one"]
+two = ["sh", "-c", "echo out-two; exit $EXIT_CODE"]
+three = ["sh", "-c", "echo out-three"]
+nested = { chain = ["one", "two"] }
+all = { chain = ["nested", "three"] }
+"#;
+    std::fs::write(dir.join("pyproject.toml"), scripts).unwrap();
+    std::fs::write(dir.join("CMakeLists.txt"), "").unwrap();
+    std::fs::create_dir(dir.join("bin")).unwrap();
+    // `uv` is only required to be available
+    for (name, script) in [("uv", ""), ("cmake", "echo cmake $1; exit $EXIT_CODE")] {
+        let path = dir.join("bin").join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{}\n", script)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 fn s3_env_vars(endpoint: &str) -> [(&str, &str); 5] {
@@ -161,6 +182,40 @@ fn test_s3_object_has_outputs_of_all_tasks() {
         "{:?}",
         output
     );
+}
+
+#[test]
+fn test_s3_object_has_outputs_of_all_steps() {
+    for (task, exit_code, content) in [
+        ("all", "0", "out-one\nout-two\nout-three\n"),
+        // stopped at the failed step
+        ("all", "3", "out-one\nout-two\n"),
+        // configure, and then build
+        ("build", "0", "cmake -B\ncmake --build\n"),
+        ("build", "3", "cmake -B\n"),
+    ] {
+        let (address, received) = start_server(handle_s3);
+        let endpoint = format!("http://{}", address);
+        let mut env_vars = s3_env_vars(&endpoint).to_vec();
+        env_vars.push(("EXIT_CODE", exit_code));
+        let output = run_tk(&[task], &env_vars);
+        assert_eq!(output.status.code().unwrap().to_string(), exit_code, "{:?}", output);
+        assert_eq!(
+            *received.lock().unwrap(),
+            [format!("/bucket/id1 {} {}\n{}", exit_code, task, content)],
+            "{:?}",
+            output
+        );
+    }
+}
+
+#[test]
+fn test_outputs_of_steps_are_printed_once() {
+    let output = run_tk(&["-v", "all"], &[("EXIT_CODE", "0")]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in ["out-one", "out-two", "out-three"] {
+        assert_eq!(stdout.lines().filter(|text| *text == line).count(), 1, "{}", stdout);
+    }
 }
 
 #[test]

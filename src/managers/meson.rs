@@ -37,14 +37,15 @@ pub fn run_task(
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
+        // if it fails, the caller reports the failure and its exit code
+        let mut configured = CommandOutput::default();
         if task != "sync" {
             let build_dir = get_build_dir();
             if !is_configured(Path::new(&build_dir)) {
-                run_command_line(&format!("meson setup {}", build_dir), verbose)?
-                    .ensure_success(task)?;
+                configured = run_command_line(&format!("meson setup {}", build_dir), verbose)?;
             }
         }
-        run_command_line_with_args(command_line, args, verbose)
+        configured.and_then(|| run_command_line_with_args(command_line, args, verbose))
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),

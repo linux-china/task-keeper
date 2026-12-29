@@ -225,7 +225,7 @@ fn invoke_script(
             if commands.is_empty() {
                 return Err(script_error("Please supply at least one command to chain"));
             }
-            let mut last_output = None;
+            let mut output = CommandOutput::default();
             for command_and_args in commands {
                 let (script_name, script_args) = command_and_args
                     .split_first()
@@ -242,19 +242,15 @@ fn invoke_script(
                 sub_chain.push(script_name.clone());
                 let mut sub_args: Vec<&str> = script_args.iter().map(String::as_str).collect();
                 sub_args.extend(task_args);
-                let output = invoke_script(pyproject, &script_cmd, &sub_chain, &sub_args, global_args, verbose)?;
+                output = output.and_then(|| {
+                    invoke_script(pyproject, &script_cmd, &sub_chain, &sub_args, global_args, verbose)
+                })?;
                 // stop the chain on first failure, and let caller report the exit code
                 if !output.status.success() {
-                    return Ok(output);
+                    break;
                 }
-                if verbose {
-                    if let Some(stdout) = &output.stdout {
-                        println!("{}", stdout);
-                    }
-                }
-                last_output = Some(output);
             }
-            Ok(last_output.unwrap())
+            Ok(output)
         }
     }
 }
