@@ -2,6 +2,10 @@
 
 # Task Keeper Changelog
 
+## 0.35.8
+
+- Update to maven wrapper 3.4.0
+
 ## 0.35.7 - 2026-11-16
 
 - Update to Maven 3.10.1
