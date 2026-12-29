@@ -66,13 +66,18 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let mut args = vec!["make", "-t", task];
+    let args = build_args(task, task_args, global_args);
+    run_command("cargo", &args, verbose)
+}
+
+/// The first positional argument is the task name, and everything after it is passed to the task,
+/// so options of cargo-make itself must be placed before the task name.
+fn build_args<'a>(task: &'a str, task_args: &[&'a str], global_args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["make"];
     args.extend(global_args);
-    args.push("make");
-    args.push("-t");
     args.push(task);
     args.extend(task_args);
-    run_command("cargo", &args, verbose)
+    args
 }
 
 #[cfg(test)]
@@ -84,6 +89,15 @@ mod tests {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
         }
+    }
+
+    #[test]
+    fn test_build_args() {
+        assert_eq!(build_args("hi", &[], &[]), vec!["make", "hi"]);
+        assert_eq!(
+            build_args("hi", &["--name", "a1"], &["--profile", "production"]),
+            vec!["make", "--profile", "production", "hi", "--name", "a1"]
+        );
     }
 
     #[test]
