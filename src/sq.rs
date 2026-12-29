@@ -49,7 +49,10 @@ fn main() {
             }
         }
         Some(("edit", edit_matches)) => {
-            edit_snippet(edit_matches);
+            if let Err(e) = edit_snippet(edit_matches) {
+                eprintln!("{} {:#}", "error:".bold().red(), e);
+                std::process::exit(1);
+            }
         }
         Some(("completion", completion_matches)) => {
             complete_shell(completion_matches);
@@ -218,22 +221,13 @@ fn append_snippet(snippets_file_path: &Path, snippet: &str) -> anyhow::Result<()
     Ok(())
 }
 
-fn edit_snippet(matches: &ArgMatches) {
-    let editor_name = if matches.get_flag("vscode") {
-        "code"
+fn edit_snippet(matches: &ArgMatches) -> anyhow::Result<()> {
+    let editor = if matches.get_flag("vscode") {
+        vec!["code".to_owned()]
     } else if matches.get_flag("zed") {
-        "zed"
+        vec!["zed".to_owned()]
     } else {
-        &std::env::var("EDITOR").unwrap_or_else(|_|
-            // default to nvim, vim or vi
-            if which::which("nvim").is_ok() {
-                "nvim".to_owned()
-            } else if which::which("vim").is_ok() {
-                "vim".to_owned()
-            } else {
-                "vi".to_owned()
-            }
-        )
+        get_editor()?
     };
     let snippet_file_path = get_snippets_file();
     let snippets_file = snippet_file_path.to_str().unwrap();
@@ -245,24 +239,56 @@ fn edit_snippet(matches: &ArgMatches) {
     } else {
         0
     };
-    if line_number > 0 {
-        if editor_name == "code" {
-            // open with code
-            let location = format!("{}:{}", snippets_file, line_number);
-            run_command("code", &["--goto", &location]);
-        } else if editor_name == "zed" {
-            // open with zed
-            let location = format!("{}:{}", snippets_file, line_number);
-            run_command("zed", &[&location]);
-        } else if editor_name.starts_with("vi") || editor_name.ends_with("vim") {
-            // open with vi
-            let location = format!("+{}", line_number);
-            run_command(editor_name, &[&location, snippets_file]);
-        } else {
-            run_command(editor_name, &[snippets_file]);
+    let (editor_name, editor_args) = editor.split_first().context("editor is empty")?;
+    let mut args = editor_args.to_vec();
+    args.extend(build_location_args(editor_name, snippets_file, line_number));
+    run_command(editor_name, &args).with_context(|| format!("failed to run editor `{}`", editor_name))
+}
+
+/// Program and arguments of the editor in `EDITOR`, or nvim, vim or vi if it's not set
+fn get_editor() -> anyhow::Result<Vec<String>> {
+    match std::env::var("EDITOR") {
+        Ok(editor) if !editor.trim().is_empty() => {
+            parse_editor(&editor).with_context(|| format!("invalid EDITOR: {}", editor))
         }
+        _ => {
+            let editor = ["nvim", "vim"]
+                .into_iter()
+                .find(|name| which::which(name).is_ok())
+                .unwrap_or("vi");
+            Ok(vec![editor.to_owned()])
+        }
+    }
+}
+
+/// `EDITOR` may have arguments, such as `code --wait`
+fn parse_editor(editor: &str) -> Option<Vec<String>> {
+    // path of a program that contains spaces, and it's not quoted
+    if which::which(editor).is_ok() {
+        return Some(vec![editor.to_owned()]);
+    }
+    let parts = if cfg!(target_os = "windows") {
+        // `\` is a path separator instead of an escape character
+        windows_args::Args::parse_cmd(editor).collect()
     } else {
-        run_command(editor_name, &[snippets_file]);
+        shlex::split(editor)?
+    };
+    Some(parts).filter(|parts| !parts.is_empty())
+}
+
+/// Arguments to open the file, and navigate to the line if the editor is known
+fn build_location_args(editor_name: &str, snippets_file: &str, line_number: usize) -> Vec<String> {
+    let location = format!("{}:{}", snippets_file, line_number);
+    if line_number == 0 {
+        vec![snippets_file.to_owned()]
+    } else if editor_name == "code" {
+        vec!["--goto".to_owned(), location]
+    } else if editor_name == "zed" {
+        vec![location]
+    } else if editor_name.starts_with("vi") || editor_name.ends_with("vim") {
+        vec![format!("+{}", line_number), snippets_file.to_owned()]
+    } else {
+        vec![snippets_file.to_owned()]
     }
 }
 
@@ -277,7 +303,7 @@ fn resolve_program(command_name: &str) -> std::ffi::OsString {
     std::ffi::OsString::from(command_name)
 }
 
-fn run_command(command_name: &str, args: &[&str]) {
+fn run_command(command_name: &str, args: &[String]) -> anyhow::Result<()> {
     let mut command = std::process::Command::new(resolve_program(command_name));
     command
         .args(args)
@@ -285,8 +311,8 @@ fn run_command(command_name: &str, args: &[&str]) {
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .output()
-        .unwrap();
+        .output()?;
+    Ok(())
 }
 
 pub fn get_recipe_line_number(name: &str) -> usize {
@@ -502,6 +528,42 @@ mod tests {
             std::fs::read_to_string(&output_file).unwrap(),
             format!("{}\n{}\n", std::env::current_dir().unwrap().display(), text)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_parse_editor() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("my editor");
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = program.to_str().unwrap();
+        for (editor, expected) in [
+            ("tk-editor", vec!["tk-editor"]),
+            ("tk-editor --wait", vec!["tk-editor", "--wait"]),
+            ("tk-editor -c 'set nu'", vec!["tk-editor", "-c", "set nu"]),
+            (program, vec![program]),
+            (&format!("'{}' -w", program), vec![program, "-w"]),
+        ] {
+            assert_eq!(parse_editor(editor).unwrap(), expected, "{}", editor);
+        }
+        assert_eq!(parse_editor("tk-editor 'a"), None);
+        assert_eq!(parse_editor("# comment"), None);
+    }
+
+    #[test]
+    fn test_build_location_args() {
+        for (editor, line_number, expected) in [
+            ("code", 6, vec!["--goto", "a.just:6"]),
+            ("zed", 6, vec!["a.just:6"]),
+            ("vi", 6, vec!["+6", "a.just"]),
+            ("/usr/bin/nvim", 6, vec!["+6", "a.just"]),
+            ("nano", 6, vec!["a.just"]),
+            ("code", 0, vec!["a.just"]),
+        ] {
+            assert_eq!(build_location_args(editor, "a.just", line_number), expected, "{}", editor);
+        }
     }
 
     #[test]

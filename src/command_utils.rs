@@ -228,17 +228,22 @@ pub fn run_command_line_from_stdin(
             .stderr(Stdio::inherit())
             .spawn()
             .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))?;
-        child
+        // stdin is closed after writing, and the process sees the end of input
+        let written = child
             .stdin
-            .as_mut()
-            .ok_or("Child process stdin has not been captured!")
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        child
+            .take()
+            .map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
+        let output = child
             .wait_with_output()
             .map(CommandOutput::from)
-            .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))
+            .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))?;
+        match written {
+            // the process exited or closed stdin before reading all input, and its exit code tells the result
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+                Err(e).change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))
+            }
+            _ => Ok(output),
+        }
     } else {
         println!(
             "{}",
@@ -580,6 +585,21 @@ mod tests {
     #[test]
     fn test_run_command_line_from_stdin() {
         run_command_line_from_stdin("deno run -", "console.log('hello world')", true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_command_line_from_stdin_not_read() {
+        // larger than the pipe buffer, so writing fails after the process exits
+        let input = "x".repeat(1024 * 1024);
+        for code in [0, 3] {
+            let output = run_command_line_from_stdin(&format!("sh -c 'exit {}'", code), &input, false).unwrap();
+            assert_eq!(exit_code(&output.status), code);
+        }
+        // all input is received, and then the end of input
+        let command_line = format!("sh -c 'test \"$(wc -c)\" -eq {}'", input.len());
+        let output = run_command_line_from_stdin(&command_line, &input, false).unwrap();
+        assert!(output.status.success());
     }
 
     #[test]

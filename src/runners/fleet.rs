@@ -148,7 +148,7 @@ fn run_configuration(
         ))
         .into_report());
     }
-    let args = get_command_args(configuration);
+    let args = get_command_args(configuration)?;
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if is_command_available(&command_name) {
         Ok(run_command_with_env_vars(
@@ -189,8 +189,8 @@ fn get_command_name(configuration: &Configuration) -> String {
     }
 }
 
-fn get_command_args(configuration: &Configuration) -> Vec<String> {
-    match configuration.type_value.as_str() {
+fn get_command_args(configuration: &Configuration) -> Result<Vec<String>, Report<KeeperError>> {
+    let args = match configuration.type_value.as_str() {
         "command" => configuration.args.clone().unwrap_or_default(),
         "cargo" => configuration.cargo_full_args(),
         "maven" | "gradle" => configuration.tasks.clone().unwrap_or_default(),
@@ -219,9 +219,14 @@ fn get_command_args(configuration: &Configuration) -> Vec<String> {
         }
         "docker-run" => {
             if let Some(run_options_text) = &configuration.run_options {
-                let options = shlex::split(run_options_text).unwrap();
+                let options = shlex::split(run_options_text).ok_or_else(|| {
+                    KeeperError::FailedToRunTasks(format!(
+                        "invalid runOptions for fleet configuration '{}': {}",
+                        configuration.name, run_options_text
+                    ))
+                })?;
                 let mut args = vec!["run".to_owned()];
-                args.extend(options.iter().cloned());
+                args.extend(options);
                 args.push(configuration.image_id_or_name.clone().unwrap_or_default());
                 args
             } else {
@@ -276,7 +281,8 @@ fn get_command_args(configuration: &Configuration) -> Vec<String> {
             args
         }
         _ => vec![],
-    }
+    };
+    Ok(args)
 }
 
 #[cfg(test)]
@@ -289,6 +295,26 @@ mod tests {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
         }
+    }
+
+    #[test]
+    fn test_docker_run_options() {
+        let get_args = |run_options: Option<&str>| {
+            get_command_args(&Configuration {
+                name: "redis".to_owned(),
+                type_value: "docker-run".to_owned(),
+                image_id_or_name: Some("redis:7".to_owned()),
+                run_options: run_options.map(str::to_owned),
+                ..Default::default()
+            })
+        };
+        assert_eq!(get_args(None).unwrap(), ["run", "redis:7"]);
+        assert_eq!(
+            get_args(Some("--rm -e \"A=b c\"")).unwrap(),
+            ["run", "--rm", "-e", "A=b c", "redis:7"]
+        );
+        let error = get_args(Some("--rm -e \"A=b c")).unwrap_err();
+        assert!(error.to_string().contains("redis"), "{}", error);
     }
 
     #[test]

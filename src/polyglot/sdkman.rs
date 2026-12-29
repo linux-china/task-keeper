@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs::File;
 use std::io::BufReader;
@@ -11,9 +12,21 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Candidates and their versions in `.sdkmanrc`
+pub fn read_sdkmanrc() -> anyhow::Result<HashMap<String, String>> {
+    let sdkmanrc_file = File::open(".sdkmanrc")?;
+    Ok(java_properties::read(BufReader::new(sdkmanrc_file))?)
+}
+
 pub fn init_env() {
-    let sdkmanrc_file = File::open(".sdkmanrc").unwrap();
-    let sdkman_map = java_properties::read(BufReader::new(sdkmanrc_file)).unwrap();
+    let sdkman_map = match read_sdkmanrc() {
+        Ok(sdkman_map) => sdkman_map,
+        Err(e) => {
+            // tasks run with the default versions
+            eprintln!("{} .sdkmanrc is ignored: {:#}", "[tk] Warning:".bold().yellow(), e);
+            return;
+        }
+    };
     let candidates_home = dirs::home_dir().unwrap().join(".sdkman").join("candidates");
     //iterate over the sdkman_map
     for (key, value) in sdkman_map.iter() {
@@ -42,8 +55,13 @@ pub fn init_env() {
 }
 
 pub fn diagnose() -> i32 {
-    let sdkmanrc_file = File::open(".sdkmanrc").unwrap();
-    let sdkman_map = java_properties::read(BufReader::new(sdkmanrc_file)).unwrap();
+    let sdkman_map = match read_sdkmanrc() {
+        Ok(sdkman_map) => sdkman_map,
+        Err(e) => {
+            println!("{} failed to read .sdkmanrc: {:#}", "Warning:".bold().yellow(), e);
+            return 1;
+        }
+    };
     let candidates_home = dirs::home_dir().unwrap().join(".sdkman").join("candidates");
     let mut problems_count = 0;
     for (key, value) in sdkman_map.iter() {

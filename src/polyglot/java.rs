@@ -1,6 +1,7 @@
 use std::env;
 use std::path::PathBuf;
 use crate::polyglot::PATH_SEPARATOR;
+use crate::polyglot::sdkman::read_sdkmanrc;
 use crate::polyglot::sdk::{find_installed, get_command_version, read_version_file, warn_not_found};
 
 pub fn is_available() -> bool {
@@ -17,8 +18,8 @@ fn get_required_version() -> Option<String> {
     if let Some(version) = read_version_file(".java-version") {
         // `1.8` is Java 8, and used by jenv
         return Some(version.strip_prefix("1.").unwrap_or(&version).to_string());
-    } else if let Ok(text) = std::fs::read_to_string(".sdkmanrc") {
-        let map = java_properties::read(text.as_bytes()).unwrap();
+    } else if let Ok(map) = read_sdkmanrc() {
+        // an invalid file is reported by sdkman
         return map
             .get("java")
             .filter(|version| !version.is_empty())
@@ -41,27 +42,22 @@ pub fn get_default_version() -> Option<String> {
 }
 
 fn extract_java_version_from_pom(xml: &str) -> Option<String> {
-    if let Some(offset) = xml.find("<java.version>") {
-        let end = xml.find("</java.version").unwrap();
-        let java_version = xml[offset + 14..end].trim();
-        if str::parse::<u32>(java_version).is_ok() {
-            return Some(java_version.to_string());
-        }
-    }
-    None
+    extract_java_version(xml, "<java.version>", "</java.version")
 }
 
-
 fn extract_java_version_from_gradle(code: &str) -> Option<String> {
-    if let Some(offset) = code.find("JavaLanguageVersion.of(") {
-        let start = offset + 23;
-        let end = code[start..].find(")").unwrap();
-        let java_version = code[start..start + end].trim();
-        if str::parse::<u32>(java_version).is_ok() {
-            return Some(java_version.to_string());
-        }
-    }
-    None
+    extract_java_version(code, "JavaLanguageVersion.of(", ")")
+}
+
+/// Java version between `start` and the first `end` after it. `None` if `end` is missing, or it's not a number.
+fn extract_java_version(text: &str, start: &str, end: &str) -> Option<String> {
+    let (_, rest) = text.split_once(start)?;
+    let (java_version, _) = rest.split_once(end)?;
+    let java_version = java_version.trim();
+    java_version
+        .parse::<u32>()
+        .is_ok()
+        .then(|| java_version.to_string())
 }
 
 pub fn find_sdk_home() -> Option<PathBuf> {
@@ -149,6 +145,12 @@ mod tests {
             </project>
             "#;
         assert_eq!(Some("11".to_string()), extract_java_version_from_pom(xml));
+        // the closing tag in the comment is before the opening one
+        let xml = "<!-- </java.version> --><java.version>21</java.version>";
+        assert_eq!(Some("21".to_string()), extract_java_version_from_pom(xml));
+        for xml in ["", "<java.version>", "<java.version>21\n</properties>", "</java.version><java.version>21"] {
+            assert_eq!(None, extract_java_version_from_pom(xml), "{}", xml);
+        }
     }
 
     #[test]
@@ -164,5 +166,8 @@ mod tests {
             }
         "#;
         assert_eq!(Some("11".to_string()), extract_java_version_from_gradle(code));
+        for code in ["", "JavaLanguageVersion.of(", "JavaLanguageVersion.of(21\n}", "JavaLanguageVersion.of(javaVersion)"] {
+            assert_eq!(None, extract_java_version_from_gradle(code), "{}", code);
+        }
     }
 }

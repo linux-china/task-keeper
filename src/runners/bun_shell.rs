@@ -3,7 +3,6 @@ use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
-use std::io::{BufRead, BufReader};
 use which::which;
 
 pub fn is_available() -> bool {
@@ -21,26 +20,26 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .map(|dir| dir.join("Taskfile.ts"))
         .and_then(std::fs::read_to_string)
         .change_context(KeeperError::InvalidTaskFileTs)?;
-    let tasks: Vec<Task> = BufReader::new(taskfile_text.as_bytes())
+    Ok(parse_tasks(&taskfile_text))
+}
+
+fn parse_tasks(taskfile_text: &str) -> Vec<Task> {
+    taskfile_text
         .lines()
-        .filter(|line| {
-            if line.is_ok() {
-                let trim_line = line.as_ref().unwrap();
-                trim_line.starts_with("export async function ")
-                    || trim_line.starts_with("export function ")
-            } else {
-                false
-            }
+        .filter_map(|line| {
+            line.strip_prefix("export async function ")
+                .or_else(|| line.strip_prefix("export function "))
         })
-        .map(|line| line.unwrap())
-        .map(|line| {
-            let offset = line.find(" function ");
-            let offset2 = line.find("(");
-            let name = line[offset.unwrap() + 10..offset2.unwrap()].trim();
-            task!(name, "bun-shell", "")
+        // the name ends at `(`, or `<` of type parameters, and both may be in the next lines
+        .filter_map(|declaration| {
+            declaration
+                .trim_start()
+                .split(|c: char| c == '(' || c == '<' || c.is_whitespace())
+                .next()
         })
-        .collect();
-    Ok(tasks)
+        .filter(|name| !name.is_empty())
+        .map(|name| task!(name, "bun-shell", ""))
+        .collect()
 }
 
 pub fn run_task(
@@ -72,6 +71,17 @@ mod tests {
         full_command.push_str(" hello");
         let args = shlex::split(&full_command).unwrap();
         println!("{:?}", args);
+    }
+
+    #[test]
+    fn test_parse_declarations() {
+        let text = "export async function hello() {\n}\nexport function build<T>(a: T) {\n}\nexport function multi<\n  T\n>(a: T) {\n}\n\
+            export function next_line\n(\n) {\n}\nexport function \nexport function (\nexport function $dollar () {\n}\nfunction internal() {\n}\n";
+        let names = parse_tasks(text)
+            .into_iter()
+            .map(|task| task.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["hello", "build", "multi", "next_line", "$dollar"]);
     }
 
     #[test]

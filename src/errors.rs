@@ -77,4 +77,7 @@ pub enum KeeperError {
 
     #[error("TK-304001: failed to parse tasks.py")]
     InvalidTasksPy,
+
+    #[error("TK-305001: failed to parse Amberfile")]
+    InvalidAmberfile,
 }

@@ -2,7 +2,7 @@ use crate::command_utils::{CommandOutput, run_command};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use error_stack::Report;
+use error_stack::{Report, ResultExt};
 use std::env;
 use which::which;
 
@@ -30,34 +30,36 @@ pub fn find_amber_file_name() -> Option<String> {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     if let Some(amberfile) = find_amber_file_name() {
         let amberfile_text =
-            std::fs::read_to_string(env::current_dir().unwrap().join(&amberfile)).unwrap();
-        let mut tasks: Vec<Task> = vec![];
-        let mut previous_line: &str = "";
-        for line in amberfile_text.lines() {
-            if line.starts_with("pub fun ") {
-                // extract function name from `pub fun xxxx() {`
-                let end_offset = line.find("(").unwrap();
-                let declaration = &line[0..end_offset].trim();
-                let offset = declaration.rfind(' ').unwrap();
-                if offset > 0 {
-                    let task_name = declaration[offset + 1..].trim().to_string();
-                    let description = {
-                        let trimmed = previous_line.trim();
-                        if trimmed.starts_with("///") {
-                            trimmed[3..].trim().to_string()
-                        } else {
-                            "".to_string()
-                        }
-                    };
-                    tasks.push(task!(task_name, "amber", description))
-                }
-            }
-            previous_line = line;
-        }
-        Ok(tasks)
+            std::fs::read_to_string(&amberfile).change_context(KeeperError::InvalidAmberfile)?;
+        Ok(parse_tasks(&amberfile_text))
     } else {
         Ok(vec![])
     }
+}
+
+fn parse_tasks(amberfile_text: &str) -> Vec<Task> {
+    let mut tasks: Vec<Task> = vec![];
+    let mut previous_line: &str = "";
+    for line in amberfile_text.lines() {
+        if let Some(declaration) = line.strip_prefix("pub fun ") {
+            // extract function name from `pub fun xxxx() {`, and `(` may be missing in an unfinished declaration
+            let task_name = declaration
+                .trim_start()
+                .split(|c: char| c == '(' || c.is_whitespace())
+                .next()
+                .unwrap_or("");
+            if !task_name.is_empty() {
+                let description = previous_line
+                    .trim()
+                    .strip_prefix("///")
+                    .unwrap_or("")
+                    .trim();
+                tasks.push(task!(task_name, "amber", description))
+            }
+        }
+        previous_line = line;
+    }
+    tasks
 }
 
 pub fn run_task(
@@ -85,6 +87,20 @@ mod tests {
         );
         println!("{}", snippet);
     }
+
+    #[test]
+    fn test_parse_declarations() {
+        let text = "/// say hello\npub fun hello() {\n}\nfun private() {\n}\npub fun  greet (name: Text): Null {\n}\n\
+            pub fun unfinished\npub fun \npub fun (\n// pub fun comment()\n";
+        let tasks = parse_tasks(text)
+            .into_iter()
+            .map(|task| (task.name, task.description))
+            .collect::<Vec<_>>();
+        let expected = [("hello", "say hello"), ("greet", ""), ("unfinished", "")]
+            .map(|(name, description)| (name.to_owned(), description.to_owned()));
+        assert_eq!(tasks, expected);
+    }
+
     #[test]
     fn test_parse() {
         if let Ok(tasks) = list_tasks() {

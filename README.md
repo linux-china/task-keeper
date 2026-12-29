@@ -430,7 +430,7 @@ sq is a command-line snippets keeper to manage cli snippets, and it's based on J
 
 - List snippets: `sq list`
 - Add snippet: `sq add snippet_name`. The command is saved literally, and `{{` is escaped as `{{{{`. Please use `sq edit` for just features, such as parameters and `{{name}}` interpolation.
-- Edit snippet: `sq edit snippet_name`. sq uses `EDITOR` environment variable to open snippets justfile.
+- Edit snippet: `sq edit snippet_name`. sq uses `EDITOR` environment variable to open snippets justfile, and arguments are supported, such as `EDITOR="code --wait"`.
 - Run snippet: `sq snippet_name`. Snippets run in the current directory, and `{{justfile_directory()}}` is `$HOME/.tk`.
 
 Snippets justfile: `$HOME/.tk/snippets.just`.
