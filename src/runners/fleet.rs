@@ -1,4 +1,4 @@
-use crate::command_utils::{is_command_available, run_command_with_env_vars, CommandOutput};
+use crate::command_utils::{is_command_available, place_args, run_command_with_env_vars, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::{managers, task};
@@ -120,8 +120,8 @@ fn parse_run_json() -> Result<FleetRunJson, Report<KeeperError>> {
 
 pub fn run_task(
     task_name: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let run_json = parse_run_json()?;
@@ -130,14 +130,16 @@ pub fn run_task(
         .iter()
         .find(|configuration| configuration.formatted_name() == task_name);
     if let Some(configuration) = result {
-        run_configuration(configuration, verbose)
+        run_configuration(configuration, &[task_args, global_args].concat(), verbose)
     } else {
         Err(KeeperError::TaskNotFound(task_name.to_owned()).into_report())
     }
 }
 
+/// `task_args` are given by users of tk, and passed to the program after its own arguments.
 fn run_configuration(
     configuration: &Configuration,
+    task_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let command_name = get_command_name(configuration);
@@ -148,7 +150,7 @@ fn run_configuration(
         ))
         .into_report());
     }
-    let args = get_command_args(configuration)?;
+    let args = get_full_args(&command_name, configuration, task_args)?;
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if is_command_available(&command_name) {
         Ok(run_command_with_env_vars(
@@ -187,6 +189,25 @@ fn get_command_name(configuration: &Configuration) -> String {
         "command" => configuration.program.clone().unwrap_or_default(),
         _ => "".to_owned(),
     }
+}
+
+/// Arguments of the configuration and those given by users of tk.
+fn get_full_args(
+    command_name: &str,
+    configuration: &Configuration,
+    task_args: &[&str],
+) -> Result<Vec<String>, Report<KeeperError>> {
+    let to_strings = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
+    if configuration.type_value == "maven-run" {
+        // the program gets its arguments by `exec.args`, and Maven would take them as its own
+        let mut configuration = configuration.clone();
+        configuration.args.get_or_insert_default().extend(to_strings(task_args));
+        return get_command_args(&configuration);
+    }
+    let mut args = get_command_args(configuration)?;
+    let command_and_args = [&[command_name.to_owned()], &args[..]].concat();
+    args.extend(to_strings(&place_args(&command_and_args, task_args)));
+    Ok(args)
 }
 
 fn get_command_args(configuration: &Configuration) -> Result<Vec<String>, Report<KeeperError>> {
@@ -362,6 +383,44 @@ mod tests {
     }
 
     #[test]
+    fn test_full_args() {
+        let get_args = |configuration: serde_json::Value| {
+            let configuration: Configuration = serde_json::from_value(configuration).unwrap();
+            let command_name = get_command_name(&configuration);
+            get_full_args(&command_name, &configuration, &["--name", "a b"]).unwrap()
+        };
+        for (configuration, expected) in [
+            (
+                serde_json::json!({"name": "a", "type": "command", "program": "echo", "args": ["x"]}),
+                vec!["x", "--name", "a b"],
+            ),
+            (
+                serde_json::json!({"name": "a", "type": "python", "file": "a.py", "arguments": ["x"]}),
+                vec!["a.py", "x", "--name", "a b"],
+            ),
+            // arguments of the container
+            (
+                serde_json::json!({"name": "a", "type": "docker-run", "imageIdOrName": "redis", "runOptions": "--rm"}),
+                vec!["run", "--rm", "redis", "--name", "a b"],
+            ),
+            (
+                serde_json::json!({"name": "a", "type": "npm", "scripts": "build"}),
+                vec!["run", "build", "--", "--name", "a b"],
+            ),
+            (
+                serde_json::json!({"name": "a", "type": "npm", "command": "install"}),
+                vec!["install", "--name", "a b"],
+            ),
+            (
+                serde_json::json!({"name": "a", "type": "maven-run", "mainClass": "Main", "args": ["x"]}),
+                vec!["compile", "exec:java", "-Dexec.mainClass=Main", "-Dexec.args=x --name 'a b'"],
+            ),
+        ] {
+            assert_eq!(get_args(configuration), expected);
+        }
+    }
+
+    #[test]
     fn test_run() {
         run_task("my-ip", &[], &[], false).unwrap();
     }
@@ -370,6 +429,6 @@ mod tests {
     fn test_run_configuration() {
         let configuration =
             Configuration::new_command("my-ip", "curl", &["https://httpbin.org/ip".to_owned()]);
-        run_configuration(&configuration, true).unwrap();
+        run_configuration(&configuration, &[], true).unwrap();
     }
 }

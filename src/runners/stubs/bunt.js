@@ -10,7 +10,7 @@ if (await Bun.file("Taskfile.ts").exists()) {
                     await module[dep]();
                 }
             }
-            await taskFunction();
+            await taskFunction(...Bun.argv.slice(3));
         } else {
             console.error(`Task not found: ${taskName}`);
         }

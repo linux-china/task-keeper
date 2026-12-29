@@ -64,15 +64,26 @@ fn parse_tasks(amberfile_text: &str) -> Vec<Task> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let amberfile = find_amber_file_name().unwrap();
     let mut args = vec!["eval"];
-    let snippet = format!("import {{{}}} from \"{}\"; {}()", task, amberfile, task);
+    args.extend(global_args);
+    let snippet = format!("import {{{}}} from \"{}\"; {}", task, amberfile, function_call(task, task_args));
     args.push(&snippet);
     run_command("amber", &args, verbose)
+}
+
+/// Call the function with arguments of type `Text`. Amber reports an error if the function doesn't accept them.
+fn function_call(name: &str, args: &[&str]) -> String {
+    let texts: Vec<String> = args
+        .iter()
+        // `{` starts an interpolation, and `$` is literal
+        .map(|arg| format!("\"{}\"", arg.replace('\\', r"\\").replace('"', "\\\"").replace('{', r"\{")))
+        .collect();
+    format!("{}({})", name, texts.join(", "))
 }
 
 #[cfg(test)]
@@ -80,12 +91,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_escape() {
-        let snippet = format!(
-            "import {{{}}} from \"{}\"; {}()",
-            "hello", "Amberfile", "hello"
+    fn test_function_call() {
+        assert_eq!(function_call("hello", &[]), "hello()");
+        assert_eq!(
+            function_call("hello", &["a b", r#"say "hi""#, r"C:\n", "{x} $HOME"]),
+            r#"hello("a b", "say \"hi\"", "C:\\n", "\{x} $HOME")"#
         );
-        println!("{}", snippet);
     }
 
     #[test]

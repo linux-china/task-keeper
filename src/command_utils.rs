@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -242,14 +242,90 @@ pub fn run_command_line_with_args(
     let mut command_and_args = parse_command_line(command_line)?;
     // no reliable way to append arguments to a shell script, so refuse them instead of dropping them
     if is_shell_script(command_line, &command_and_args) {
-        return Err(KeeperError::FailedToRunTasks(format!(
-            "arguments {:?} are not supported by '{}'",
-            args, command_line
-        ))
-        .into_report());
+        return Err(unsupported_args(args, command_line));
     }
     command_and_args.extend(args.iter().map(|arg| arg.to_string()));
     run_parsed_command_line(command_line, &command_and_args, &None, &None, verbose)
+}
+
+/// Error for arguments that can't be passed to the task. They are never ignored.
+pub fn unsupported_args(args: &[&str], command_line: &str) -> Report<KeeperError> {
+    KeeperError::FailedToRunTasks(format!("arguments {:?} are not supported by '{}'", args, command_line))
+        .into_report()
+}
+
+/// Append arguments of `tk` to a command line written by users for a shell, such as that of a Procfile.
+/// They are quoted, so that the program gets them unchanged, while `$PORT` in the command line still works.
+/// If it's not a single command, such as `a | b`, they may go to the wrong command or nowhere, so they are refused.
+pub fn append_args(command_line: &str, args: &[&str]) -> Result<String, Report<KeeperError>> {
+    if args.is_empty() {
+        return Ok(command_line.to_owned());
+    }
+    let command_and_args = parse_command_line(command_line)?;
+    // some shells, such as dash, ignore arguments of `. ./env.sh`
+    if !is_single_command(command_line) || command_and_args[0] == "." {
+        return Err(unsupported_args(args, command_line));
+    }
+    let quoted_args = place_args(&command_and_args, args)
+        .into_iter()
+        .map(quote_arg)
+        .collect::<Option<Vec<String>>>()
+        .ok_or_else(|| unsupported_args(args, command_line))?;
+    Ok(format!("{} {}", command_line, quoted_args.join(" ")))
+}
+
+/// Arguments to append to a command written by users. npm takes options after `npm run <script>` as its own,
+/// and the script gets nothing, so `--` is required, unlike pnpm, yarn and bun.
+pub fn place_args<'a, S: AsRef<str>>(command_and_args: &[S], args: &[&'a str]) -> Vec<&'a str> {
+    let separated = args.first() == Some(&"--") || command_and_args.iter().any(|arg| arg.as_ref() == "--");
+    if args.is_empty() || separated || !is_npm_script(command_and_args) {
+        return args.to_vec();
+    }
+    [&["--"], args].concat()
+}
+
+/// Check whether the command runs a script or a program by npm, such as `npm run build` or `npm --prefix web start`.
+fn is_npm_script<S: AsRef<str>>(command_and_args: &[S]) -> bool {
+    let mut words = command_and_args
+        .iter()
+        .map(AsRef::as_ref)
+        .skip_while(|word| *word == "exec" || starts_with_env_assignment(word));
+    // `npm.cmd` on Windows
+    if words.next().and_then(|program| Path::new(program).file_stem()) != Some("npm".as_ref()) {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            // options followed by a value
+            "--prefix" | "-C" | "--workspace" | "-w" => {
+                words.next();
+            }
+            _ if word.starts_with('-') => {}
+            _ => return matches!(word, "run" | "run-script" | "start" | "stop" | "restart" | "test" | "t" | "exec" | "x"),
+        }
+    }
+    false
+}
+
+/// Quote an argument for the shell if necessary, or `None` if it's impossible.
+fn quote_arg(arg: &str) -> Option<String> {
+    if cfg!(target_os = "windows") {
+        quote_windows_arg(arg)
+    } else {
+        Some(shell_escape::unix::escape(arg.into()).into_owned())
+    }
+}
+
+/// Quote an argument both for cmd.exe and for programs, which parse the command line by themselves.
+/// They disagree about `"` and `%`, and a backslash before the closing quote escapes it for programs only.
+fn quote_windows_arg(arg: &str) -> Option<String> {
+    if !arg.is_empty() && arg.chars().all(|c| c.is_alphanumeric() || "-_./:=\\@+,".contains(c)) {
+        Some(arg.to_owned())
+    } else if arg.contains(['"', '%', '\r', '\n']) || arg.ends_with('\\') {
+        None
+    } else {
+        Some(format!("\"{}\"", arg))
+    }
 }
 
 fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperError>> {
@@ -287,25 +363,22 @@ fn run_parsed_command_line(
     }
 }
 
-pub fn run_command_line_from_stdin(
-    command_line: &str,
+/// Run the command with the input as its stdin.
+pub fn run_command_with_input(
+    command_name: &str,
+    args: &[&str],
     input: &str,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let command_and_args = split_command_line(command_line).unwrap();
-    let command_name = &command_and_args[0];
-    let args: Vec<&str> = if command_and_args.len() > 1 {
-        command_and_args[1..].iter().map(AsRef::as_ref).collect()
-    } else {
-        vec![]
-    };
+    let mut command = Command::new(resolve_program(command_name));
+    command.args(args);
+    let command_line = describe_command(&command);
     if verbose {
-        println!("[tk] command line:  {:?}", command_line);
+        print_line(&format!("[tk] command line:  {}", command_line));
     }
-    if is_command_available(&command_name) {
+    if is_command_available(command_name) {
         let _guard = RunningChildGuard::new();
-        let mut child = Command::new(resolve_program(command_name))
-            .args(&args)
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -485,6 +558,36 @@ fn needs_shell(command_line: &str) -> bool {
         }
     }
     false
+}
+
+/// Check whether arguments appended to the command line belong to its only command: there is no pipe, redirection,
+/// `&&`, `||`, `;`, `&`, subshell or comment outside of quotes.
+fn is_single_command(command_line: &str) -> bool {
+    let windows = cfg!(target_os = "windows");
+    let mut quote: Option<char> = None;
+    let mut previous = ' ';
+    let mut chars = command_line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            _ if quote == Some(c) => quote = None,
+            _ if quote == Some('\'') => {}
+            // an escaped character is literal, and nothing should be escaped by the last one
+            '\\' if !windows => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            _ if quote.is_some() => {}
+            '"' => quote = Some(c),
+            '\'' if !windows => quote = Some(c),
+            '|' | '&' | ';' | '<' | '>' | '(' | ')' | '\n' => return false,
+            '^' if windows => return false,
+            '#' if previous.is_whitespace() => return false,
+            _ => {}
+        }
+        previous = c;
+    }
+    quote.is_none()
 }
 
 /// Check `FOO=bar` style environment variable assignment before the command name
@@ -808,28 +911,130 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn test_append_args() {
+        let args = ["--name", "a b", "$HOME;*", "it's", "hi!", "", "中文"];
+        let quoted = r"--name 'a b' '$HOME;*' 'it'\''s' 'hi'\!'' '' '中文'";
+        for command_line in [
+            "server",
+            "server --bind 0.0.0.0:$PORT",
+            "FOO=bar exec server ${PORT:-80} *.js ~/a",
+            "server 'a | b' \"c && d # e\" f\\;g h#i \"it's\"",
+        ] {
+            assert_eq!(append_args(command_line, &args).unwrap(), format!("{} {}", command_line, quoted));
+            assert_eq!(append_args(command_line, &[]).unwrap(), command_line);
+        }
+        // the program gets them unchanged
+        let command_and_args = split_command_line(&append_args("server", &args).unwrap()).unwrap();
+        assert_eq!(command_and_args[1..], args);
+        assert_eq!(append_args("npm run dev", &["--port", "1"]).unwrap(), "npm run dev -- --port 1");
+    }
+
+    #[test]
+    fn test_append_args_unsupported() {
+        for command_line in [
+            "a | b",
+            "a && b",
+            "a; b",
+            "a &",
+            "(cd web && a)",
+            "a > out.txt",
+            "a $(b)",
+            "a\nb",
+            "a # comment",
+            "# comment",
+            "a \"b",
+            ". ./env.sh",
+            "",
+        ] {
+            let error = append_args(command_line, &["--name"]).unwrap_err();
+            assert!(matches!(error.current_context(), KeeperError::FailedToRunTasks(_)), "{}", error);
+            // nothing to append
+            assert_eq!(append_args(command_line, &[]).unwrap(), command_line);
+        }
+        if cfg!(not(windows)) {
+            for command_line in ["a 'b", "a \\"] {
+                assert!(append_args(command_line, &["--name"]).is_err(), "{}", command_line);
+            }
+        }
+    }
+
+    #[test]
+    fn test_place_args() {
+        let place = |command_line: &str, args: &[&str]| {
+            let command_and_args: Vec<&str> = command_line.split(' ').collect();
+            place_args(&command_and_args, args).join(" ")
+        };
+        for command_line in [
+            "npm run build",
+            "npm.cmd run-script build",
+            "/usr/bin/npm start",
+            "npm --prefix web -s test",
+            "PORT=80 exec npm run dev",
+            "npm exec vite",
+        ] {
+            assert_eq!(place(command_line, &["--watch", "x"]), "-- --watch x", "{}", command_line);
+            assert_eq!(place(command_line, &["--", "--watch"]), "-- --watch", "{}", command_line);
+            assert_eq!(place(command_line, &[]), "", "{}", command_line);
+        }
+        for command_line in [
+            "npm install",
+            "npm run build -- --mode dev",
+            "npm --prefix run install",
+            "npm",
+            "pnpm run build",
+            "yarn run build",
+            "echo npm run build",
+        ] {
+            assert_eq!(place(command_line, &["--watch"]), "--watch", "{}", command_line);
+        }
+    }
+
+    #[test]
+    fn test_quote_windows_arg() {
+        for (arg, quoted) in [
+            ("--out=C:\\dir\\", Some("--out=C:\\dir\\")),
+            ("a b", Some("\"a b\"")),
+            ("a&b|c", Some("\"a&b|c\"")),
+            ("it's", Some("\"it's\"")),
+            ("", Some("\"\"")),
+            ("say \"hi\"", None),
+            ("%PATH%", None),
+            ("a b\\", None),
+            ("a\nb", None),
+        ] {
+            assert_eq!(quote_windows_arg(arg).as_deref(), quoted, "{}", arg);
+        }
+    }
+
     #[test]
     fn test_run_pipe_line() {
         run_command_line("ls -al | wc -l", true).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn test_run_command_line_from_stdin() {
-        run_command_line_from_stdin("deno run -", "console.log('hello world')", true).unwrap();
+    fn test_run_command_with_input() {
+        // arguments of the script, which is read from stdin
+        let script = r#"test "$#" = 3 && test "$1" = --name && test "$2" = 'a  $b' && test -z "$3""#;
+        let output = run_command_with_input("sh", &["-s", "--", "--name", "a  $b", ""], script, true).unwrap();
+        assert!(output.status.success());
+        assert!(run_command_with_input("tk-no-such-command", &["-"], script, false).is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn test_run_command_line_from_stdin_not_read() {
+    fn test_run_command_with_input_not_read() {
         // larger than the pipe buffer, so writing fails after the process exits
         let input = "x".repeat(1024 * 1024);
         for code in [0, 3] {
-            let output = run_command_line_from_stdin(&format!("sh -c 'exit {}'", code), &input, false).unwrap();
+            let output = run_command_with_input("sh", &["-c", &format!("exit {}", code)], &input, false).unwrap();
             assert_eq!(exit_code(&output.status), code);
         }
         // all input is received, and then the end of input
-        let command_line = format!("sh -c 'test \"$(wc -c)\" -eq {}'", input.len());
-        let output = run_command_line_from_stdin(&command_line, &input, false).unwrap();
+        let script = format!("test \"$(wc -c)\" -eq {}", input.len());
+        let output = run_command_with_input("sh", &["-c", &script], &input, false).unwrap();
         assert!(output.status.success());
     }
 

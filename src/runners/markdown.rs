@@ -1,6 +1,5 @@
 use crate::command_utils::{
-    is_command_available, run_command, run_command_by_cmd, run_command_line_from_stdin, run_command_with_env_vars,
-    CommandOutput,
+    is_command_available, run_command, run_command_by_cmd, run_command_with_input, unsupported_args, CommandOutput,
 };
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -186,7 +185,7 @@ fn parse_task_from_code_block(
 pub fn run_task(
     task: &str,
     task_args: &[&str],
-    _global_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let tasks = list_tasks()?;
@@ -196,14 +195,13 @@ pub fn run_task(
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
     let runner2 = task.runner2.clone().unwrap_or("sh".to_owned());
     let code_block = task.code_block.clone().unwrap_or("".to_string());
+    // global options are those of the engine, and arguments after `-` or the file are passed to the code
     if runner2 == "node" {
-        run_command_line_from_stdin("node -", &code_block, verbose)
-    } else if runner2 == "deno" {
-        run_command_line_from_stdin("deno run -", &code_block, verbose)
-    } else if runner2 == "bun" {
-        run_command_line_from_stdin("bun run -", &code_block, verbose)
-    } else if runner2 == "java" {
-        run_command_line_from_stdin("jbang run -", &code_block, verbose)
+        run_command_with_input("node", &[global_args, &["-"], task_args].concat(), &code_block, verbose)
+    } else if matches!(runner2.as_str(), "deno" | "bun" | "java") {
+        let engine = if runner2 == "java" { "jbang" } else { &runner2 };
+        let args = [&["run"], global_args, &["-"], task_args].concat();
+        run_command_with_input(engine, &args, &code_block, verbose)
     } else if runner2 == "groovy" || runner2 == "kt" {
         // jbang picks the language by the file extension; the file is removed when it's dropped
         let mut file = tempfile::Builder::new()
@@ -215,7 +213,7 @@ pub fn run_task(
             .and_then(|_| file.flush())
             .change_context(KeeperError::FailedToRunTasks(task.name.clone()))?;
         let script = file.path().to_string_lossy().to_string();
-        run_command("jbang", &["run", &script], verbose)
+        run_command("jbang", &[&["run"], global_args, &[&script], task_args].concat(), verbose)
     } else if code_block.trim().is_empty() {
         // empty code block, such as only comments: nothing to run
         Ok(CommandOutput {
@@ -224,7 +222,7 @@ pub fn run_task(
             stderr: None,
         })
     } else {
-        run_shell_code_block(&code_block, task_args, verbose)
+        run_shell_code_block(&code_block, task_args, global_args, verbose)
     }
 }
 
@@ -232,19 +230,24 @@ pub fn run_task(
 /// and `-e` stops at the first failed line with its exit code.
 /// `-c` rather than the block on stdin, which would leave `read` or `cat` in the block reading the rest of the block.
 /// Task arguments are the positional parameters `$1`, `$2`, `$@` of the block, and `$0` is `tk`.
+/// Global options are those of the shell, such as `-x`.
 fn run_shell_code_block(
     code_block: &str,
     task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if cfg!(target_os = "windows") && !is_command_available("sh") {
         // no POSIX shell, e.g. without Git for Windows: cmd stops at the first failed line too
         let command_line = shell_command_lines(code_block).join(" && ");
+        let args = [task_args, global_args].concat();
+        if !args.is_empty() {
+            return Err(unsupported_args(&args, &command_line));
+        }
         return run_command_by_cmd(&command_line, verbose);
     }
-    let mut args = vec!["-e", "-c", code_block, "tk"];
-    args.extend(task_args);
-    run_command_with_env_vars("sh", &args, &None, &None, verbose)
+    let args = [global_args, &["-e", "-c", code_block, "tk"], task_args].concat();
+    run_command("sh", &args, verbose)
 }
 
 #[derive(Logos, Debug, PartialEq)]
@@ -464,7 +467,7 @@ mod tests {
             assert_eq!(tasks.len(), 1, "{text}");
             let file = tempfile::NamedTempFile::new().unwrap();
             let path = file.path().to_str().unwrap();
-            let output = run_shell_code_block(tasks[0].code_block.as_deref().unwrap(), &[path], false).unwrap();
+            let output = run_shell_code_block(tasks[0].code_block.as_deref().unwrap(), &[path], &[], false).unwrap();
             assert!(output.status.success(), "{text}");
             assert_eq!(std::fs::read_to_string(path).unwrap(), expected, "{text}");
         }
@@ -493,16 +496,16 @@ mod tests {
     #[cfg(unix)]
     fn test_run_shell_code_block() {
         // state carries over between lines
-        let output = run_shell_code_block("cd /\nX=1\ntest \"$(pwd)\" = / && test \"$X\" = 1", &[], false).unwrap();
+        let output = run_shell_code_block("cd /\nX=1\ntest \"$(pwd)\" = / && test \"$X\" = 1", &[], &[], false).unwrap();
         assert!(output.status.success());
         // stops at the first failed line with its exit code
-        let output = run_shell_code_block("false\necho should-not-run", &[], false).unwrap();
+        let output = run_shell_code_block("false\necho should-not-run", &[], &[], false).unwrap();
         assert!(!output.status.success());
         // task arguments are the positional parameters
-        let output = run_shell_code_block("test \"$1\" = x1 && test \"$#\" = 2", &["x1", "a b"], false).unwrap();
+        let output = run_shell_code_block("test \"$1\" = x1 && test \"$#\" = 2", &["x1", "a b"], &[], false).unwrap();
         assert!(output.status.success());
         // heredoc keeps the indentation of its content
-        let output = run_shell_code_block("test \"$(cat <<EOF\n  indented\nEOF\n)\" = \"  indented\"", &[], false).unwrap();
+        let output = run_shell_code_block("test \"$(cat <<EOF\n  indented\nEOF\n)\" = \"  indented\"", &[], &[], false).unwrap();
         assert!(output.status.success());
     }
 

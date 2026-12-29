@@ -1,4 +1,4 @@
-use crate::command_utils::{run_user_command_line, CommandOutput};
+use crate::command_utils::{append_args, run_user_command_line, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -40,8 +40,8 @@ fn is_process_name(name: &str) -> bool {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let tasks = list_tasks()?;
@@ -57,6 +57,7 @@ pub fn run_task(
     // for the shell, and for programs that read `PORT` by themselves
     let env_vars = (env::var_os("PORT").is_none() && !has_own_default_port(&command_line))
         .then(|| HashMap::from([("PORT".to_owned(), DEFAULT_PORT.to_owned())]));
+    let command_line = append_args(&command_line, &[task_args, global_args].concat())?;
     run_user_command_line(&command_line, &None, &env_vars, verbose)
 }
 

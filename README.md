@@ -390,6 +390,17 @@ ignored.
 * Task params: `tk hello - Jackie --option1`, use `-` to separate task params
 * Global options for command:  `tk hello -name Jack -- --verbose`, use `--` double dash to separate global options
 
+Arguments are passed to the task, or refused with an error if it's impossible, but never ignored:
+
+* Procfile, VS Code, Zed and Fleet tasks: both are appended to the command of the task, and `--` is inserted for npm, such as
+  `npm run build -- --watch`. They are refused if the command line is not a single command, such as `a | b` or `a && b`, and
+  by VS Code tasks that only run `dependsOn`. Dependencies don't get them
+* Code blocks of README.md: `$1`, `$2` and `$@` in shell, `process.argv` in Node.js and Bun, `Deno.args` in Deno, and arguments
+  of `main` in Java. Global options are those of `sh`, `node`, `deno run`, `bun run` or `jbang run`, such as
+  `tk hello -- --allow-net` for Deno
+* Taskfile.ts: arguments of the function, such as `export async function hello(name: string)` for `tk hello - Jackie`
+* Amberfile: arguments of the function, whose type should be `Text`
+
 # Todo
 
 ## Task Runners

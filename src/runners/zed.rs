@@ -1,5 +1,5 @@
 use crate::command_utils::{
-    find_program, run_command_with_env_vars, run_user_command_line, CommandOutput,
+    append_args, find_program, place_args, run_command_with_env_vars, run_user_command_line, CommandOutput,
 };
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -203,8 +203,8 @@ fn parse_tasks_json() -> Result<Vec<Configuration>, Report<KeeperError>> {
 
 pub fn run_task(
     task_name: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let configurations = parse_tasks_json()?;
@@ -212,7 +212,7 @@ pub fn run_task(
         .iter()
         .find(|configuration| configuration.label == task_name);
     if let Some(configuration) = result {
-        run_configuration(configuration, verbose)
+        run_configuration(configuration, &[task_args, global_args].concat(), verbose)
     } else {
         Err(KeeperError::TaskNotFound(task_name.to_owned()).into_report())
     }
@@ -220,8 +220,10 @@ pub fn run_task(
 
 /// Zed runs a task by shell, and `command` is often a whole command line, such as `cargo run --release`,
 /// so only a single program with `args` is executed directly, which keeps argument boundaries.
+/// `task_args` are given by users of tk, and passed to the program after its own arguments.
 fn run_configuration(
     configuration: &Configuration,
+    task_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let worktree_root = std::env::current_dir()
@@ -234,15 +236,16 @@ fn run_configuration(
             cwd, task.label
         )));
     }
-    let args: Vec<&str> = task.args.iter().flatten().map(|s| s.as_str()).collect();
-    if args.is_empty() {
-        return run_user_command_line(&task.command, &task.cwd, &task.env, verbose);
-    }
+    let own_args: Vec<&str> = task.args.iter().flatten().map(|s| s.as_str()).collect();
+    let has_args = !own_args.is_empty() || !task_args.is_empty();
     // the path of a program may contain spaces, such as that of the project
-    if find_program(&task.command, &task.cwd).is_none() {
-        return run_user_command_line(&task.command_line(), &task.cwd, &task.env, verbose);
+    if has_args && find_program(&task.command, &task.cwd).is_some() {
+        let command_and_args = [&[task.command.as_str()], &own_args[..]].concat();
+        let args = [own_args, place_args(&command_and_args, task_args)].concat();
+        return run_command_with_env_vars(&task.command, &args, &task.cwd, &task.env, verbose);
     }
-    run_command_with_env_vars(&task.command, &args, &task.cwd, &task.env, verbose)
+    let command_line = if own_args.is_empty() { task.command.clone() } else { task.command_line() };
+    run_user_command_line(&append_args(&command_line, task_args)?, &task.cwd, &task.env, verbose)
 }
 
 #[cfg(test)]
@@ -266,7 +269,7 @@ mod tests {
     fn test_run_command_line_without_args() {
         let configuration = Configuration::new_command("version", "cargo --version", &[]);
         let configuration = Configuration { args: None, ..configuration };
-        assert!(run_configuration(&configuration, false).unwrap().status.success());
+        assert!(run_configuration(&configuration, &[], false).unwrap().status.success());
     }
 
     #[cfg(unix)]
@@ -280,19 +283,19 @@ mod tests {
             env: Some(env),
             ..Default::default()
         };
-        assert!(run_configuration(&configuration, false).unwrap().status.success());
+        assert!(run_configuration(&configuration, &[], false).unwrap().status.success());
     }
 
     #[test]
     fn test_run_command_with_spaces_and_args() {
         let configuration = Configuration::new_command("version", "cargo --color never", &["--version".to_owned()]);
-        assert!(run_configuration(&configuration, false).unwrap().status.success());
+        assert!(run_configuration(&configuration, &[], false).unwrap().status.success());
     }
 
     #[test]
     fn test_run_unavailable_command() {
         let configuration = Configuration::new_command("missing", "tk-no-such-command", &["x".to_owned()]);
-        assert!(!run_configuration(&configuration, false).unwrap().status.success());
+        assert!(!run_configuration(&configuration, &[], false).unwrap().status.success());
     }
 
     #[cfg(unix)]
@@ -303,7 +306,7 @@ mod tests {
         let args = ["-c", check, "tk", "a  b", "$HOME;*"].map(str::to_owned);
         for (command, args) in [("exec", [&["sh".to_owned()], &args[..]].concat()), ("exec sh", args.to_vec())] {
             let configuration = Configuration::new_command("exec", command, &args);
-            assert!(run_configuration(&configuration, false).unwrap().status.success(), "{}", command);
+            assert!(run_configuration(&configuration, &[], false).unwrap().status.success(), "{}", command);
         }
     }
 
@@ -407,6 +410,6 @@ mod tests {
     fn test_run_configuration() {
         let configuration =
             Configuration::new_command("my-ip", "curl", &["https://httpbin.org/ip".to_owned()]);
-        run_configuration(&configuration, true).unwrap();
+        run_configuration(&configuration, &[], true).unwrap();
     }
 }

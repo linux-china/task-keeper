@@ -69,11 +69,11 @@ fn parse_project(xml: &str) -> Result<Project, Report<KeeperError>> {
 pub fn run_task(
     task: &str,
     task_args: &[&str],
-    _global_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let mut args = vec![];
-    //args.extend(global_args);
+    args.extend(global_args);
     args.push(task);
     args.extend(task_args);
     run_command("ant", &args, verbose)

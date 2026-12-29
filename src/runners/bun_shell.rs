@@ -44,8 +44,8 @@ fn parse_tasks(taskfile_text: &str) -> Vec<Task> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let tasks = list_tasks()?;
@@ -54,11 +54,9 @@ pub fn run_task(
         .find(|t| t.name == task)
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
     let stub = include_str!("./stubs/bunt.min.js").trim();
-    run_command (
-        "bun",
-        &["--no-env-file", "-e", stub, "0", &task.name],
-        verbose,
-    )
+    // the stub calls the function with the arguments after its name
+    let args = [global_args, &["--no-env-file", "-e", stub, "0", &task.name], task_args].concat();
+    run_command("bun", &args, verbose)
 }
 
 #[cfg(test)]

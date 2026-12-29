@@ -1,6 +1,6 @@
 use crate::command_utils::{
-    exit_code, print_line, run_command_by_shell, run_command_with_env_vars, split_command_line,
-    CommandOutput, SigpipeIgnoredGuard,
+    append_args, exit_code, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
+    split_command_line, CommandOutput, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_package_json, PackageJson};
 use crate::errors::KeeperError;
@@ -622,6 +622,18 @@ impl TaskCommand {
         }))
     }
 
+    /// Append arguments given by users of tk. Variables in them are not resolved.
+    fn append_args(&mut self, args: &[&str]) -> Result<(), Report<KeeperError>> {
+        match &mut self.program {
+            Program::Shell(command_line) => *command_line = append_args(command_line, args)?,
+            Program::Process(command_and_args) => {
+                let args = place_args(command_and_args, args);
+                command_and_args.extend(args.into_iter().map(str::to_owned));
+            }
+        }
+        Ok(())
+    }
+
     fn run(&self, label: &str, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
         // checked right before running, because the directory may be created by a dependency
         if !Path::new(&self.working_dir).is_dir() {
@@ -736,6 +748,20 @@ impl Plan {
         });
         Ok(self.tasks.len() - 1)
     }
+
+    /// Append arguments given by users of tk to the command of the task to run, but not to its dependencies.
+    fn append_args(&mut self, args: &[&str]) -> Result<(), Report<KeeperError>> {
+        let Some(task) = self.tasks.last_mut().filter(|_| !args.is_empty()) else {
+            return Ok(());
+        };
+        match &mut task.command {
+            Some(command) => command.append_args(args),
+            None => Err(failed_to_run(format!(
+                "arguments {:?} are not supported by vscode task '{}', which has no command and only runs its dependencies",
+                args, task.label
+            ))),
+        }
+    }
 }
 
 /// Execution of a plan, whose last task is the one to run
@@ -836,8 +862,8 @@ impl<'a> Execution<'a> {
 
 pub fn run_task(
     task_name: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    task_args: &[&str],
+    global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let tasks = parse_tasks_json()?;
@@ -845,7 +871,8 @@ pub fn run_task(
     let workspace_folder = env::current_dir()
         .map(|dir| dir.to_string_lossy().to_string())
         .change_context(KeeperError::FailedToRunTasks(task_name.to_string()))?;
-    let plan = Plan::new(&tasks, task, &workspace_folder, &has_npm_script)?;
+    let mut plan = Plan::new(&tasks, task, &workspace_folder, &has_npm_script)?;
+    plan.append_args(&[task_args, global_args].concat())?;
     for warning in &plan.warnings {
         eprintln!("{} {}", "[tk] Warning:".bold().yellow(), warning);
     }
