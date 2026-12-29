@@ -28,7 +28,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         .clone()
         .unwrap_or_default();
     let package_manager = get_npm_command(&package_json);
-    let scripts = &package_json.scripts.unwrap_or_else(|| HashMap::new());
+    let scripts = &package_json.scripts.unwrap_or_default();
     let mut task_command_map = HashMap::new();
     task_command_map.insert(
         "install".to_string(),

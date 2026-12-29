@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use toml::Value;
 
@@ -20,17 +20,17 @@ pub struct Tool {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub struct ToolUv {
-    pub scripts: Option<HashMap<String, toml::Value>>,
+    pub scripts: Option<BTreeMap<String, toml::Value>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub struct PeoTasks {
-    pub tasks: Option<HashMap<String, toml::Value>>,
+    pub tasks: Option<BTreeMap<String, toml::Value>>,
 }
 
 impl ToolUv {
-    pub fn get_scripts(&self) -> Option<HashMap<String, String>> {
+    pub fn get_scripts(&self) -> Option<BTreeMap<String, String>> {
        let scripts =  self.scripts.as_ref().map(|scripts| {
             scripts
                 .iter()
@@ -68,7 +68,7 @@ fn convert_toml_value(value: &toml::Value) -> String {
 }
 
 impl PeoTasks {
-    pub fn get_tasks(&self) -> Option<HashMap<String, String>> {
+    pub fn get_tasks(&self) -> Option<BTreeMap<String, String>> {
         self.tasks.as_ref().map(|tasks| {
             tasks
                 .iter()
@@ -102,11 +102,11 @@ impl PeoTasks {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "kebab-case")]
 pub struct ToolPoetry {
-    scripts: Option<HashMap<String, toml::Value>>,
+    scripts: Option<BTreeMap<String, toml::Value>>,
 }
 
 impl ToolPoetry {
-    pub fn get_scripts(&self) -> Option<HashMap<String, String>> {
+    pub fn get_scripts(&self) -> Option<BTreeMap<String, String>> {
         self.scripts.as_ref().map(|scripts| {
             scripts
                 .iter()
@@ -161,7 +161,7 @@ impl PyProjectToml {
             .unwrap_or(false)
     }
 
-    pub fn get_uv_scripts(&self) -> Option<HashMap<String, String>> {
+    pub fn get_uv_scripts(&self) -> Option<BTreeMap<String, String>> {
         self.tool
             .as_ref()
             .and_then(|tool| tool.uv.as_ref())
@@ -180,14 +180,14 @@ impl PyProjectToml {
         }
     }
 
-    pub fn get_poetry_scripts(&self) -> Option<HashMap<String, String>> {
+    pub fn get_poetry_scripts(&self) -> Option<BTreeMap<String, String>> {
         self.tool
             .as_ref()
             .and_then(|tool| tool.poetry.as_ref())
             .and_then(|poetry| poetry.get_scripts().clone())
     }
 
-    pub fn get_poe_tasks(&self) -> Option<HashMap<String, String>> {
+    pub fn get_poe_tasks(&self) -> Option<BTreeMap<String, String>> {
         self.tool
             .as_ref()
             .and_then(|tool| tool.poe.as_ref())

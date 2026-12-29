@@ -3,7 +3,7 @@ use crate::common::notification::send_notification;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 pub mod bazel;
 pub mod bld;
@@ -190,8 +190,9 @@ pub fn get_manager_web_url(runner: &str) -> &'static str {
     }
 }
 
-pub fn get_manager_command_map(runner: &str) -> HashMap<String, String> {
-    match runner {
+/// Commands of a package manager, sorted by task name to list them in a stable order.
+pub fn get_manager_command_map(runner: &str) -> BTreeMap<String, String> {
+    let task_command_map = match runner {
         "maven" => maven::get_task_command_map(),
         "gradle" => gradle::get_task_command_map(),
         "kotlin" => kotlin_toolchain::get_task_command_map(),
@@ -216,8 +217,9 @@ pub fn get_manager_command_map(runner: &str) -> HashMap<String, String> {
         "dart" => dart::get_task_command_map(),
         "zig" => zig::get_task_command_map(),
         "xmake" => xmake::get_task_command_map(),
-        _ => HashMap::new(),
-    }
+        _ => return BTreeMap::new(),
+    };
+    task_command_map.into_iter().collect()
 }
 
 /// `run_task(task_name, args, verbose)` of a package manager. `args` must be passed to the task's command,
@@ -226,14 +228,15 @@ pub type ManagerTask = fn(&str, &[&str], bool) -> Result<CommandOutput, Report<K
 
 /// Find available managers which support the task, or only the given one if `runner` is not empty.
 /// Nothing is executed, and the result is empty if the task is not supported.
+/// Managers are in the same order as `get_available_managers`, and their tasks are executed in this order.
 pub fn find_tasks(
     runner: &str,
     task_name: &str,
 ) -> Result<Vec<(&'static str, ManagerTask)>, Report<KeeperError>> {
-    let mut queue: HashMap<&'static str, ManagerTask> = HashMap::new();
+    let mut queue: Vec<(&'static str, ManagerTask)> = vec![];
     if maven::is_available() {
         if maven::is_command_available() {
-            queue.insert("maven", maven::run_task);
+            queue.push(("maven", maven::run_task));
         } else {
             println!(
                 "{}",
@@ -245,7 +248,7 @@ pub fn find_tasks(
     }
     if gradle::is_available() {
         if gradle::is_command_available() {
-            queue.insert("gradle", gradle::run_task);
+            queue.push(("gradle", gradle::run_task));
         } else {
             println!(
                 "{}",
@@ -257,7 +260,7 @@ pub fn find_tasks(
     }
     if kotlin_toolchain::is_available() {
         if kotlin_toolchain::is_command_available() {
-            queue.insert("kotlin", kotlin_toolchain::run_task);
+            queue.push(("kotlin", kotlin_toolchain::run_task));
         } else {
             println!(
                 "{}",
@@ -269,7 +272,7 @@ pub fn find_tasks(
     }
     if sbt::is_available() {
         if sbt::is_command_available() {
-            queue.insert("sbt", sbt::run_task);
+            queue.push(("sbt", sbt::run_task));
         } else {
             println!(
                 "{}",
@@ -281,7 +284,7 @@ pub fn find_tasks(
     }
     if bld::is_available() {
         if bld::is_command_available() {
-            queue.insert("bld", bld::run_task);
+            queue.push(("bld", bld::run_task));
         } else {
             println!(
                 "{}",
@@ -293,7 +296,7 @@ pub fn find_tasks(
     }
     if npm::is_available() {
         if npm::is_command_available() {
-            queue.insert("npm", npm::run_task);
+            queue.push(("npm", npm::run_task));
         } else {
             println!(
                 "{}",
@@ -305,7 +308,7 @@ pub fn find_tasks(
     }
     if cargo::is_available() {
         if cargo::is_command_available() {
-            queue.insert("cargo", cargo::run_task);
+            queue.push(("cargo", cargo::run_task));
         } else {
             println!(
                 "{}",
@@ -317,7 +320,7 @@ pub fn find_tasks(
     }
     if composer::is_available() {
         if composer::is_command_available() {
-            queue.insert("composer", composer::run_task);
+            queue.push(("composer", composer::run_task));
         } else {
             println!(
                 "{}",
@@ -329,7 +332,7 @@ pub fn find_tasks(
     }
     if bundler::is_available() {
         if bundler::is_command_available() {
-            queue.insert("bundle", bundler::run_task);
+            queue.push(("bundle", bundler::run_task));
         } else {
             println!(
                 "{}",
@@ -341,7 +344,7 @@ pub fn find_tasks(
     }
     if golang::is_available() {
         if golang::is_command_available() {
-            queue.insert("go", golang::run_task);
+            queue.push(("go", golang::run_task));
         } else {
             println!(
                 "{}",
@@ -353,14 +356,14 @@ pub fn find_tasks(
     }
     if cmakeconan::is_available() {
         if cmakeconan::is_command_available() {
-            queue.insert("cmake", cmakeconan::run_task);
+            queue.push(("cmake", cmakeconan::run_task));
         } else {
             println!("{}", "[tk] cmake and conan(https://github.com/conan-io/cmake-conan/) command not available for CMakeLists.txt and conanfile.txt".bold().red());
         }
     }
     if meson::is_available() {
         if meson::is_command_available() {
-            queue.insert("meson", meson::run_task);
+            queue.push(("meson", meson::run_task));
         } else {
             println!(
                 "{}",
@@ -372,7 +375,7 @@ pub fn find_tasks(
     }
     if swift::is_available() {
         if swift::is_command_available() {
-            queue.insert("swift", swift::run_task);
+            queue.push(("swift", swift::run_task));
         } else {
             println!(
                 "{}",
@@ -384,7 +387,7 @@ pub fn find_tasks(
     }
     if bazel::is_available() {
         if bazel::is_command_available() {
-            queue.insert("bazel", bazel::run_task);
+            queue.push(("bazel", bazel::run_task));
         } else {
             println!(
                 "{}",
@@ -396,7 +399,7 @@ pub fn find_tasks(
     }
     if poetry::is_available() {
         if poetry::is_command_available() {
-            queue.insert("poetry", poetry::run_task);
+            queue.push(("poetry", poetry::run_task));
         } else {
             println!(
                 "{}",
@@ -408,7 +411,7 @@ pub fn find_tasks(
     }
     if pipenv::is_available() {
         if pipenv::is_command_available() {
-            queue.insert("pipenv", pipenv::run_task);
+            queue.push(("pipenv", pipenv::run_task));
         } else {
             println!(
                 "{}",
@@ -418,9 +421,16 @@ pub fn find_tasks(
             );
         }
     }
+    if requirements::is_available() {
+        if requirements::is_command_available() {
+            queue.push(("pip", requirements::run_task));
+        } else {
+            println!("{}", "[tk] pip(https://pypi.org/project/pip/) command not available for requirements.txt".bold().red());
+        }
+    }
     if uv::is_available() {
         if uv::is_command_available() {
-            queue.insert("uv", uv::run_task);
+            queue.push(("uv", uv::run_task));
         } else {
             println!(
                 "{}",
@@ -430,16 +440,9 @@ pub fn find_tasks(
             );
         }
     }
-    if requirements::is_available() {
-        if requirements::is_command_available() {
-            queue.insert("pip", requirements::run_task);
-        } else {
-            println!("{}", "[tk] pip(https://pypi.org/project/pip/) command not available for requirements.txt".bold().red());
-        }
-    }
     if lein::is_available() {
         if lein::is_command_available() {
-            queue.insert("lein", lein::run_task);
+            queue.push(("lein", lein::run_task));
         } else {
             println!(
                 "{}",
@@ -451,7 +454,7 @@ pub fn find_tasks(
     }
     if rebar3::is_available() {
         if rebar3::is_command_available() {
-            queue.insert("rebar3", rebar3::run_task);
+            queue.push(("rebar3", rebar3::run_task));
         } else {
             println!(
                 "{}",
@@ -463,7 +466,7 @@ pub fn find_tasks(
     }
     if mix::is_available() {
         if mix::is_command_available() {
-            queue.insert("mix", mix::run_task);
+            queue.push(("mix", mix::run_task));
         } else {
             println!(
                 "{}",
@@ -475,14 +478,14 @@ pub fn find_tasks(
     }
     if dart::is_available() {
         if dart::is_command_available() {
-            queue.insert("dart", dart::run_task);
+            queue.push(("dart", dart::run_task));
         } else {
             println!("{}", "[tk] dart(https://dart.dev/guides/packages) command not available for pubspec.yaml".bold().red());
         }
     }
     if zig::is_available() {
         if zig::is_command_available() {
-            queue.insert("zig", zig::run_task);
+            queue.push(("zig", zig::run_task));
         } else {
             println!(
                 "{}",
@@ -494,7 +497,7 @@ pub fn find_tasks(
     }
     if xmake::is_available() {
         if xmake::is_command_available() {
-            queue.insert("xmake", xmake::run_task);
+            queue.push(("xmake", xmake::run_task));
         } else {
             println!(
                 "{}",
@@ -509,7 +512,7 @@ pub fn find_tasks(
         println!("{}", "[tk] no available manager detected".bold().red());
         return Ok(vec![]);
     }
-    if !runner.is_empty() && !queue.contains_key(runner) {
+    if !runner.is_empty() && !queue.iter().any(|(manager, _)| *manager == runner) {
         return Err(KeeperError::FailedToRunTasks(format!(
             "{} manager not available",
             runner
@@ -545,4 +548,27 @@ pub fn run_task(
         send_notification(&command_output, task_name, task_args);
     }
     command_output.ensure_success(task_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_find_tasks_in_listed_order() {
+        // tests run in a project with package.json and Cargo.toml
+        let listed = get_available_managers();
+        for task_name in COMMANDS {
+            let found = find_tasks("", task_name)
+                .unwrap()
+                .into_iter()
+                .map(|(manager, _)| manager)
+                .collect::<Vec<_>>();
+            let expected = listed
+                .iter()
+                .filter(|manager| found.contains(&manager.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(found, expected, "{}", task_name);
+        }
+    }
 }

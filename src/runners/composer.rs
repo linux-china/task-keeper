@@ -4,13 +4,13 @@ use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use which::which;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 struct ComposerJson {
-    pub scripts: Option<HashMap<String, serde_json::value::Value>>,
+    pub scripts: Option<BTreeMap<String, serde_json::value::Value>>,
 }
 
 pub fn is_available() -> bool {

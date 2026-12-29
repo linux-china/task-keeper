@@ -7,7 +7,7 @@ use crate::runners::justfile::init_justfile;
 use crate::runners::RUNNERS;
 use colored::Colorize;
 use dotenvx_rs::dotenvx;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::env;
 use std::fs::Permissions;
@@ -43,7 +43,7 @@ fn main() {
 
     // summary to list all task names
     if matches.get_flag("summary") {
-        let mut task_names: HashSet<String> = HashSet::new();
+        let mut task_names: BTreeSet<String> = BTreeSet::new();
         let all_tasks = list_all_runner_tasks(false);
         if let Ok(tasks_hashmap) = all_tasks {
             RUNNERS.iter().for_each(|runner| {
@@ -396,14 +396,9 @@ fn list_tasks_json(task_runner: Option<&String>) {
                 } else {
                     manager_name.clone()
                 };
-                let mut task_commands: Vec<(String, String)> =
-                    managers::get_manager_command_map(&manager_name)
-                        .into_iter()
-                        .filter(|(task_name, _)| task_name != "init")
-                        .collect();
-                task_commands.sort();
-                let tasks_json: Vec<serde_json::Value> = task_commands
+                let tasks_json: Vec<serde_json::Value> = managers::get_manager_command_map(&manager_name)
                     .into_iter()
+                    .filter(|(task_name, _)| task_name != "init")
                     .map(|(task_name, command_line)| {
                         serde_json::json!({
                             "name": task_name,

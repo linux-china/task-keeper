@@ -5,7 +5,7 @@ use crate::task;
 use colored::Colorize;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::Write;
 use which::which;
 
@@ -14,8 +14,8 @@ const JUST_FILE_NAMES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JustfileJson {
-    pub recipes: HashMap<String, JustRecipe>,
-    pub modules: Option<HashMap<String, JustfileJson>>,
+    pub recipes: BTreeMap<String, JustRecipe>,
+    pub modules: Option<BTreeMap<String, JustfileJson>>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]

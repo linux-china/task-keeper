@@ -4,14 +4,14 @@ use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use toml::Value;
 use which::which;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 struct MakefileToml {
-    pub tasks: Option<HashMap<String, TaskToml>>,
+    pub tasks: Option<BTreeMap<String, TaskToml>>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]

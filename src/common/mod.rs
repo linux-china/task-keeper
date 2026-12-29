@@ -4,12 +4,12 @@ pub mod pyproject;
 use crate::errors::KeeperError;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs};
+use std::{collections::BTreeMap, fs};
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageJson {
-    pub scripts: Option<HashMap<String, String>>,
+    pub scripts: Option<BTreeMap<String, String>>,
     /// (npm|pnpm|yarn)@\d+\.\d+\.\d+(-.+)?
     pub package_manager: Option<String>,
 }

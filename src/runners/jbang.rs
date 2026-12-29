@@ -4,12 +4,12 @@ use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use which::which;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 struct JbangCatalogJson {
-    pub aliases: Option<HashMap<String, JbangAlias>>,
+    pub aliases: Option<BTreeMap<String, JbangAlias>>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
