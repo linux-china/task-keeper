@@ -2,7 +2,7 @@ use crate::command_utils::{capture_command_output, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use error_stack::Report;
+use error_stack::{Report, ResultExt};
 
 pub fn is_available() -> bool {
     std::env::current_dir()
@@ -10,9 +10,22 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// The help text is printed by `./task.sh` without arguments. The script is not executed if it never
+/// prints `commands:`, because it may do anything without arguments, such as a deployment.
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
+    let script = std::fs::read("./task.sh").change_context(KeeperError::InvalidTaskShell)?;
+    if !declares_commands(&String::from_utf8_lossy(&script)) {
+        return Ok(vec![]);
+    }
     capture_command_output("./task.sh", &[])
         .map(|output| parse_tasks(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Check if the script has `commands:` outside of comment lines.
+fn declares_commands(script: &str) -> bool {
+    script
+        .lines()
+        .any(|line| !line.trim_start().starts_with('#') && line.contains("commands:"))
 }
 
 /// Parse task names from the help text: `commands: start, stop` or `commands: start stop`.
@@ -60,6 +73,27 @@ mod tests {
         assert_eq!(names("commands:start,stop ,\tdb:migrate,\r\n"), ["start", "stop", "db:migrate"]);
         assert!(names("commands:\n").is_empty());
         assert!(names("usage: start, stop\n").is_empty());
+    }
+
+    #[test]
+    fn test_declares_commands() {
+        for script in [
+            include_str!("../templates/task.sh"),
+            "echo \"commands: start, stop\"",
+            "#!/bin/sh\r\n  echo 'commands: start' # help\r\n",
+            "cat <<EOF\ncommands: start stop\nEOF\n",
+            "printf 'usage\\ncommands: %s\\n' \"$names\"",
+        ] {
+            assert!(declares_commands(script), "{script}");
+        }
+        for script in [
+            "",
+            "#!/bin/bash\n./deploy.sh production\n",
+            "#!/bin/bash\n# commands: start, stop\n  # commands: start\n./deploy.sh\n",
+            "echo \"Commands: start\"",
+        ] {
+            assert!(!declares_commands(script), "{script}");
+        }
     }
 
     /// Tasks and env vars of the template for `tk --init shell`.

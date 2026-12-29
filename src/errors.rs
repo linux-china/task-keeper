@@ -63,6 +63,9 @@ pub enum KeeperError {
     #[error("TK-213001: failed to parse README.md")]
     InvalidReadmeMd,
 
+    #[error("TK-214001: failed to read task.sh")]
+    InvalidTaskShell,
+
     #[error("TK-300001: failed to parse pom.xml")]
     InvalidPomXml,
     

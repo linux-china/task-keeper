@@ -70,7 +70,8 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * Bun Shell(Taskfile.ts): https://bun.sh/docs/runtime/shell
 * usql(queries.sql): https://github.com/xo/usql/
 * Markdown(README.md): shell code block support
-* task.sh: vanilla shell script
+* task.sh: vanilla shell script, `tk --init shell` to create one. Tasks are listed by executing `./task.sh` without arguments,
+  which should only print a line such as `commands: start, stop`. The script is not executed if it doesn't contain `commands:`
 * fleet(fleet/run.json): https://www.jetbrains.com/help/fleet/run-configurations.html#reference
 * VS Code Tasks: https://code.visualstudio.com/docs/editor/tasks
 * zed Tasks: https://zed.dev/docs/tasks
