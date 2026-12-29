@@ -68,22 +68,27 @@ pub enum Script {
     Call(String, EnvVars, EnvFile),
     /// A command alias
     Cmd(Vec<String>, EnvVars, EnvFile),
-    /// A multi-script execution
+    /// A multi-script execution: script name and its arguments
     Chain(Vec<Vec<String>>),
+}
+
+/// Command and arguments from a command line or an array, the same as rye.
+fn get_command_and_args(value: &Value) -> Option<Vec<String>> {
+    match value {
+        Value::String(command_line) => shlex::split(command_line),
+        Value::Array(arr) => Some(
+            arr.iter()
+                .map(|item| item.as_str().map(str::to_owned).unwrap_or_else(|| item.to_string()))
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 pub fn get_script_cmd(tom_value: &Value) -> Option<Script> {
     match &tom_value {
-        Value::String(cmd_text) => {
-            let command_and_args = shlex::split(cmd_text)?;
-            Some(Script::Cmd(command_and_args, HashMap::new(), None))
-        }
-        Value::Array(arr) => {
-            let command_and_args: Vec<String> = arr
-                .iter()
-                .map(|item| item.to_string().trim_matches(&['"', '\'']).to_string())
-                .collect();
-            Some(Script::Cmd(command_and_args, HashMap::new(), None))
+        Value::String(_) | Value::Array(_) => {
+            Some(Script::Cmd(get_command_and_args(tom_value)?, HashMap::new(), None))
         }
         Value::Table(table) => {
             // relative to the project root, and loaded when the script runs
@@ -106,20 +111,7 @@ pub fn get_script_cmd(tom_value: &Value) -> Option<Script> {
                 HashMap::new()
             };
             if let Some(cmd) = table.get("cmd") {
-                match cmd {
-                    Value::String(cmd_text) => {
-                        let command_and_args = shlex::split(cmd_text)?;
-                        Some(Script::Cmd(command_and_args, env_hash_map, env_file))
-                    }
-                    Value::Array(arr) => {
-                        let command_and_args: Vec<String> = arr
-                            .iter()
-                            .map(|item| item.to_string().trim_matches(&['"', '\'']).to_string())
-                            .collect();
-                        Some(Script::Cmd(command_and_args, env_hash_map, env_file))
-                    }
-                    _ => None,
-                }
+                Some(Script::Cmd(get_command_and_args(cmd)?, env_hash_map, env_file))
             } else if let Some(call) = table.get("call") {
                 match call {
                     Value::String(call_text) => {
@@ -131,18 +123,11 @@ pub fn get_script_cmd(tom_value: &Value) -> Option<Script> {
             } else if let Some(chain) = table.get("chain") {
                 match chain {
                     Value::Array(chain_arr) => {
-                        let commands: Vec<Vec<String>> = chain_arr
+                        // an invalid item makes the script invalid, rather than being skipped
+                        let commands = chain_arr
                             .iter()
-                            .filter_map(|item| match item {
-                                Value::Array(arr) => Some(
-                                    arr.iter()
-                                        .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
-                                        .collect::<Vec<String>>(),
-                                ),
-                                Value::String(s) => Some(vec![s.to_string()]),
-                                _ => None,
-                            })
-                            .collect();
+                            .map(get_command_and_args)
+                            .collect::<Option<Vec<Vec<String>>>>()?;
                         Some(Script::Chain(commands))
                     }
                     _ => None,
@@ -172,6 +157,31 @@ fn script_env_vars(env_vars: &EnvVars, env_file: &EnvFile) -> Result<Option<EnvV
     Ok(if all_env_vars.is_empty() { None } else { Some(all_env_vars) })
 }
 
+/// Python interpreter's arguments to run a `call` script: `global_args` are options of the interpreter,
+/// and `task_args` are available as `sys.argv[1:]`.
+fn call_args(entry: &str, task_args: &[&str], global_args: &[&str]) -> Result<Vec<String>, Report<KeeperError>> {
+    let mut args: Vec<String> = global_args.iter().map(|arg| arg.to_string()).collect();
+    if let Some((module, func)) = entry.split_once(':') {
+        if module.is_empty() || func.is_empty() {
+            return Err(script_error(
+                "Python callable must be in the form <module_name>:<callable_name> or <module_name>",
+            ));
+        }
+        let call = if !func.contains('(') {
+            format!("{func}()")
+        } else {
+            func.to_string()
+        };
+        args.push("-c".to_owned());
+        args.push(format!("import sys, {module} as _1; sys.exit(_1.{call})"));
+    } else {
+        args.push("-m".to_owned());
+        args.push(entry.to_owned());
+    }
+    args.extend(task_args.iter().map(|arg| arg.to_string()));
+    Ok(args)
+}
+
 /// `chain` holds the names of the scripts being invoked, outermost first, to detect a recursive chain.
 fn invoke_script(
     pyproject: &PyProjectToml,
@@ -183,26 +193,7 @@ fn invoke_script(
 ) -> Result<CommandOutput, Report<KeeperError>> {
     match script {
         Script::Call(entry, env_vars, env_file) => {
-            let args: Vec<String> = if let Some((module, func)) = entry.split_once(':') {
-                if module.is_empty() || func.is_empty() {
-                    return Err(script_error(
-                        "Python callable must be in the form <module_name>:<callable_name> or <module_name>",
-                    ));
-                }
-                let call = if !func.contains('(') {
-                    format!("{func}()")
-                } else {
-                    func.to_string()
-                };
-                [
-                    "-c".to_string(),
-                    format!("import sys, {module} as _1; sys.exit(_1.{call})"),
-                ]
-            } else {
-                ["-m".to_string(), entry.clone()]
-            }
-                .into_iter()
-                .collect();
+            let args = call_args(entry, task_args, global_args)?;
             let env_vars = script_env_vars(env_vars, env_file)?;
             let real_args: Vec<&str> = args.iter().map(String::as_str).collect();
             let py = pyproject.venv_python_path();
@@ -213,8 +204,7 @@ fn invoke_script(
                 return Err(script_error("script has no arguments"));
             }
             let env_vars = script_env_vars(env_vars, env_file)?;
-            let script_target = std::env::current_dir().unwrap().join(&script_args[0]);
-            if script_target.exists() && script_target.is_file() {
+            if is_python_file(&script_args[0]) {
                 let args: Vec<&str> = script_args.into_iter().map(String::as_str).collect();
                 let mut real_args: Vec<&str> = vec![];
                 real_args.extend(global_args);
@@ -237,8 +227,8 @@ fn invoke_script(
             }
             let mut last_output = None;
             for command_and_args in commands {
-                let script_name = command_and_args
-                    .first()
+                let (script_name, script_args) = command_and_args
+                    .split_first()
                     .ok_or_else(|| script_error("empty command in chain"))?;
                 if chain.contains(script_name) {
                     return Err(script_error(&format!(
@@ -250,7 +240,9 @@ fn invoke_script(
                 let script_cmd = find_script(pyproject, script_name)?;
                 let mut sub_chain = chain.to_vec();
                 sub_chain.push(script_name.clone());
-                let output = invoke_script(pyproject, &script_cmd, &sub_chain, task_args, global_args, verbose)?;
+                let mut sub_args: Vec<&str> = script_args.iter().map(String::as_str).collect();
+                sub_args.extend(task_args);
+                let output = invoke_script(pyproject, &script_cmd, &sub_chain, &sub_args, global_args, verbose)?;
                 // stop the chain on first failure, and let caller report the exit code
                 if !output.status.success() {
                     return Ok(output);
@@ -265,6 +257,13 @@ fn invoke_script(
             Ok(last_output.unwrap())
         }
     }
+}
+
+/// Python file relative to the project root, which is executed by Python interpreter.
+/// Other files, such as `./build.sh`, are executed directly.
+fn is_python_file(command_name: &str) -> bool {
+    let path = Path::new(command_name);
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("py")) && path.is_file()
 }
 
 pub fn is_executable(path: &Path) -> bool {
@@ -399,6 +398,104 @@ b = { chain = ["a"] }
             };
             let message = format!("{:?}", err);
             assert!(message.contains(expected), "{}", message);
+        }
+    }
+
+    fn parse_script(project: &PyProjectToml, name: &str) -> Option<Script> {
+        get_script_cmd(&project.get_uv_script(name).unwrap())
+    }
+
+    #[test]
+    fn test_parse_command_and_args() {
+        let project = parse_project(
+            r#"
+[tool.rye.scripts]
+line = "echo 'say \"hi\"' x"
+array = ["echo", "say \"hi\"", "'x'", 1, true]
+table = { cmd = ["echo", "say \"hi\"", "'x'", 1, true] }
+invalid = { cmd = "echo 'oops" }
+"#,
+        );
+        let expected: &[(&str, &[&str])] = &[
+            ("line", &["echo", "say \"hi\"", "x"]),
+            ("array", &["echo", "say \"hi\"", "'x'", "1", "true"]),
+            ("table", &["echo", "say \"hi\"", "'x'", "1", "true"]),
+        ];
+        for (name, expected) in expected {
+            match parse_script(&project, name) {
+                Some(Script::Cmd(args, _, _)) => assert_eq!(&args, expected, "{}", name),
+                other => panic!("unexpected script: {:?}", other),
+            }
+        }
+        assert!(parse_script(&project, "invalid").is_none());
+    }
+
+    #[test]
+    fn test_parse_chain() {
+        let project = parse_project(
+            r#"
+[tool.rye.scripts]
+all = { chain = ["fmt", "lint --fix 'a b'", ["test", "-k", "say \"hi\""]] }
+invalid = { chain = ["fmt", "lint 'oops"] }
+"#,
+        );
+        match parse_script(&project, "all") {
+            Some(Script::Chain(commands)) => assert_eq!(
+                commands,
+                vec![vec!["fmt"], vec!["lint", "--fix", "a b"], vec!["test", "-k", "say \"hi\""]]
+            ),
+            other => panic!("unexpected script: {:?}", other),
+        }
+        // the invalid item is reported, instead of running the others only
+        assert!(parse_script(&project, "invalid").is_none());
+    }
+
+    #[test]
+    fn test_call_args() {
+        assert_eq!(
+            call_args("pkg.cli", &["--port", "a b"], &["-X", "dev"]).unwrap(),
+            vec!["-X", "dev", "-m", "pkg.cli", "--port", "a b"]
+        );
+        assert_eq!(
+            call_args("pkg.cli:main", &["--port"], &[]).unwrap(),
+            vec!["-c", "import sys, pkg.cli as _1; sys.exit(_1.main())", "--port"]
+        );
+        assert_eq!(
+            call_args("pkg.cli:main('k')", &[], &[]).unwrap(),
+            vec!["-c", "import sys, pkg.cli as _1; sys.exit(_1.main('k'))"]
+        );
+        assert!(call_args("pkg.cli:", &[], &[]).is_err());
+    }
+
+    #[test]
+    fn test_is_python_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["main.py", "build.sh", "tool"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let is_python = |name: &str| is_python_file(&dir.path().join(name).to_string_lossy());
+        assert!(is_python("main.py"));
+        assert!(!is_python("build.sh"));
+        assert!(!is_python("tool"));
+        assert!(!is_python("missing.py"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_chain_args() {
+        // arguments of the chain item come first, then those of the task
+        let project = parse_project(
+            r#"
+[tool.rye.scripts]
+check = ["sh", "-c", "test \"$*\" = \"--fix a b --last\" && test $# = 3", "sh"]
+array = { chain = [["check", "--fix", "a b"]] }
+line = { chain = ["check --fix 'a b'"] }
+"#,
+        );
+        for name in ["array", "line"] {
+            let script = parse_script(&project, name).unwrap();
+            let output = invoke_script(&project, &script, &[], &["--last"], &[], false).unwrap();
+            assert!(output.status.success(), "{}", name);
         }
     }
 
