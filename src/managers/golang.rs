@@ -1,4 +1,4 @@
-use crate::command_utils::{run_command_line, CommandOutput};
+use crate::command_utils::{run_command_line_with_args, CommandOutput};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -50,16 +50,46 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line(command_line, verbose)
+        let (command_line, args) = place_args(command_line, args);
+        run_command_line_with_args(command_line, &args, verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),
             "go".to_string()
         ).into_report())
+    }
+}
+
+/// `go list` stops parsing flags at the first module, so arguments are placed before `all`:
+/// `go list -m all -json` fails with "module -json: not a known dependency".
+fn place_args<'a>(command_line: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
+    match command_line.strip_suffix(" all") {
+        Some(go_list) => (go_list, [args, &["all"]].concat()),
+        None => (command_line, args.to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_place_args() {
+        assert_eq!(
+            place_args("go list -m all", &["-json"]),
+            ("go list -m", vec!["-json", "all"])
+        );
+        assert_eq!(
+            place_args("go list -m all", &[]),
+            ("go list -m", vec!["all"])
+        );
+        assert_eq!(
+            place_args("go test", &["-run", "Foo"]),
+            ("go test", vec!["-run", "Foo"])
+        );
     }
 }

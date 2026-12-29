@@ -1,4 +1,4 @@
-use crate::command_utils::{run_command_line, CommandOutput};
+use crate::command_utils::{run_command_line, run_command_line_with_args, CommandOutput};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -33,8 +33,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
@@ -44,7 +43,7 @@ pub fn run_task(
                 let _ = run_command_line(&format!("meson setup {}", build_dir), verbose);
             }
         }
-        run_command_line(command_line, verbose)
+        run_command_line_with_args(command_line, args, verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),

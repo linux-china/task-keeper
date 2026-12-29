@@ -134,12 +134,7 @@ pub fn run_command_line_with_env_vars(
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let command_and_args = split_command_line(command_line)
-        .filter(|parts| !parts.is_empty())
-        .ok_or_else(|| {
-            KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", command_line))
-                .into_report()
-        })?;
+    let command_and_args = parse_command_line(command_line)?;
     // command line contains shell syntax, such as pipe, redirection, `&&` or `$VAR`
     if needs_shell(command_line) || starts_with_env_assignment(&command_and_args[0]) {
         let mut command = shell_command(command_line);
@@ -148,6 +143,48 @@ pub fn run_command_line_with_env_vars(
         }
         return execute_command(command, verbose);
     }
+    run_parsed_command_line(command_line, &command_and_args, env_vars, verbose)
+}
+
+/// Run command line with extra arguments appended. The arguments are passed to the program unchanged,
+/// so that spaces, quotes and shell characters in them are kept.
+pub fn run_command_line_with_args(
+    command_line: &str,
+    args: &[&str],
+    verbose: bool,
+) -> Result<CommandOutput, Report<KeeperError>> {
+    if args.is_empty() {
+        return run_command_line(command_line, verbose);
+    }
+    let mut command_and_args = parse_command_line(command_line)?;
+    // no reliable way to append arguments to a shell script, so refuse them instead of dropping them
+    if needs_shell(command_line) || starts_with_env_assignment(&command_and_args[0]) {
+        return Err(KeeperError::FailedToRunTasks(format!(
+            "arguments {:?} are not supported by '{}'",
+            args, command_line
+        ))
+        .into_report());
+    }
+    command_and_args.extend(args.iter().map(|arg| arg.to_string()));
+    run_parsed_command_line(command_line, &command_and_args, &None, verbose)
+}
+
+fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperError>> {
+    split_command_line(command_line)
+        .filter(|parts| !parts.is_empty())
+        .ok_or_else(|| {
+            KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", command_line))
+                .into_report()
+        })
+}
+
+/// Run the program directly, without shell; `command_line` is only used in the error message.
+fn run_parsed_command_line(
+    command_line: &str,
+    command_and_args: &[String],
+    env_vars: &Option<HashMap<String, String>>,
+    verbose: bool,
+) -> Result<CommandOutput, Report<KeeperError>> {
     let command_name = &command_and_args[0];
     let args: Vec<&str> = command_and_args[1..].iter().map(AsRef::as_ref).collect();
     if is_command_available(&command_name) {
@@ -500,6 +537,30 @@ mod tests {
         assert!(output.status.success());
         let output = run_command_line("test \"$(echo ok)\" = ok", false).unwrap();
         assert!(output.status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_command_line_with_args() {
+        // arguments arrive unchanged after those of the command line
+        let check = r#"test "$#" = 4 && test "$1" = x && test "$2" = "a b" && test "$3" = '$HOME;*' && test -z "$4""#;
+        let command_line = format!("sh -c '{}' tk x", check.replace('\'', r"'\''"));
+        let output =
+            run_command_line_with_args(&command_line, &["a b", "$HOME;*", ""], false).unwrap();
+        assert!(output.status.success());
+        let output = run_command_line_with_args("test ok = ok", &[], false).unwrap();
+        assert!(output.status.success());
+    }
+
+    #[test]
+    fn test_run_command_line_with_args_unsupported() {
+        // refused rather than dropped, and nothing is executed
+        for command_line in ["exit 0 | exit 0", "FOO=bar tk-no-such-command"] {
+            let error = run_command_line_with_args(command_line, &["--release"], false)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("--release"), "{}", error);
+        }
     }
 
     #[test]

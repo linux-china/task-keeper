@@ -1,4 +1,4 @@
-use crate::command_utils::{run_command_line, CommandOutput};
+use crate::command_utils::{run_command_line_with_args, CommandOutput};
 use crate::common::pyproject_toml_has_tool;
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
@@ -39,12 +39,11 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line(command_line, verbose)
+        run_command_line_with_args(command_line, args, verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(task.to_owned(), "uv".to_string()).into_report())
     }

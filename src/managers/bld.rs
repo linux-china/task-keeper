@@ -1,4 +1,4 @@
-use crate::command_utils::{CommandOutput, run_command_line};
+use crate::command_utils::{CommandOutput, run_command_line_with_args};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -76,12 +76,11 @@ fn get_bld_command() -> &'static str {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line(command_line, verbose)
+        run_command_line_with_args(command_line, args, verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(task.to_owned(), "bld".to_string()).into_report())
     }

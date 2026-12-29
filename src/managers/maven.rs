@@ -1,4 +1,4 @@
-use crate::command_utils::{CommandOutput, run_command_line};
+use crate::command_utils::{CommandOutput, run_command_line_with_args};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use serde::Deserialize;
@@ -72,29 +72,37 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
         if task == "skills" {
-            let mut additional_args = task_args.join(" ");
-            if additional_args.is_empty() {
-                additional_args = "-Ddir=.agents/skills".to_string();
-            }
-            if additional_args.contains("-Pdir=") {
-                additional_args = additional_args.replace("-Pdir=", "-Ddir=");
-            } else if additional_args.contains("-dir=") {
-                additional_args = additional_args.replace("-dir=", "-Ddir=");
-            }
-            let command_line = format!("{} {}", command_line, additional_args);
-            run_command_line(&command_line, verbose)
+            let skills_args = skills_args(args);
+            let args: Vec<&str> = skills_args.iter().map(String::as_str).collect();
+            run_command_line_with_args(command_line, &args, verbose)
         } else {
-            run_command_line(command_line, verbose)
+            run_command_line_with_args(command_line, args, verbose)
         }
     } else {
         Err(KeeperError::ManagerTaskNotFound(task.to_owned(), "maven".to_string()).into_report())
     }
+}
+
+/// Arguments for `extract`: `-Pdir=`, `--dir=` and `-dir=` are converted to the user property `-Ddir=`,
+/// and the default dir is `.agents/skills`.
+fn skills_args(args: &[&str]) -> Vec<String> {
+    if args.is_empty() {
+        return vec!["-Ddir=.agents/skills".to_owned()];
+    }
+    args.iter()
+        .map(|arg| {
+            ["-Pdir=", "--dir=", "-dir="]
+                .iter()
+                .find_map(|prefix| arg.strip_prefix(prefix))
+                .map(|dir| format!("-Ddir={}", dir))
+                .unwrap_or_else(|| arg.to_string())
+        })
+        .collect()
 }
 
 pub fn get_mvn_command() -> &'static str {
@@ -152,4 +160,18 @@ pub struct Versioning {
 pub struct Versions {
     #[serde(rename = "version")]
     pub versions: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_skills_args() {
+        assert_eq!(skills_args(&[]), vec!["-Ddir=.agents/skills"]);
+        assert_eq!(skills_args(&["-Pdir=a b"]), vec!["-Ddir=a b"]);
+        assert_eq!(skills_args(&["--dir=x"]), vec!["-Ddir=x"]);
+        assert_eq!(skills_args(&["-dir=x", "-X"]), vec!["-Ddir=x", "-X"]);
+        assert_eq!(skills_args(&["-Ddir=x"]), vec!["-Ddir=x"]);
+    }
 }

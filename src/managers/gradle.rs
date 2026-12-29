@@ -1,4 +1,6 @@
-use crate::command_utils::{CommandOutput, run_command, run_command_line, split_command_line};
+use crate::command_utils::{
+    CommandOutput, run_command, run_command_line_with_args, split_command_line,
+};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report, ResultExt};
 use std::collections::HashMap;
@@ -74,14 +76,13 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
         if task == "update" || task == "outdated" {
             let script = include_bytes!("./gradle_scripts/init-versions.gradle");
-            let extra_args: Vec<String> = task_args.iter().map(|arg| arg.to_string()).collect();
+            let extra_args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             run_with_init_script(
                 command_line,
                 "init-versions.gradle",
@@ -91,7 +92,7 @@ pub fn run_task(
             )
         } else if task == "sbom" {
             let script = include_bytes!("./gradle_scripts/init-cyclonedx.gradle");
-            let extra_args: Vec<String> = task_args.iter().map(|arg| arg.to_string()).collect();
+            let extra_args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             run_with_init_script(
                 command_line,
                 "init-cyclonedx.gradle",
@@ -105,16 +106,16 @@ pub fn run_task(
                 command_line,
                 "init-skillsjars.gradle",
                 script,
-                &skills_args(task_args),
+                &skills_args(args),
                 verbose,
             )
         } else if task == "self-update" {
-            run_command_line(command_line, verbose)?;
+            run_command_line_with_args(command_line, args, verbose)?;
             let gradle_command = get_gradle_command();
-            // download new gradle
-            run_command_line(&format!("{} :wrapper", gradle_command), verbose)
+            // download new gradle; the wrapper files are generated again, so the same options are required
+            run_command_line_with_args(&format!("{} :wrapper", gradle_command), args, verbose)
         } else {
-            run_command_line(command_line, verbose)
+            run_command_line_with_args(command_line, args, verbose)
         }
     } else {
         Err(KeeperError::ManagerTaskNotFound(task.to_owned(), "gradle".to_string()).into_report())

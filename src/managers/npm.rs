@@ -1,4 +1,4 @@
-use crate::command_utils::{run_command_line, CommandOutput};
+use crate::command_utils::{run_command_line_with_args, CommandOutput};
 use crate::common::{get_npm_command, parse_package_json};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
@@ -96,12 +96,16 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 
 pub fn run_task(
     task: &str,
-    _task_args: &[&str],
-    _global_args: &[&str],
+    args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line(command_line, verbose)
+        let mut args = args.to_vec();
+        // npm takes options after `npm run <script>` as its own, unlike pnpm, yarn and bun
+        if !args.is_empty() && command_line.starts_with("npm run ") {
+            args.insert(0, "--");
+        }
+        run_command_line_with_args(command_line, &args, verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),

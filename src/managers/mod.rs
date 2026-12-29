@@ -220,6 +220,10 @@ pub fn get_manager_command_map(runner: &str) -> HashMap<String, String> {
     }
 }
 
+/// `run_task(task_name, args, verbose)` of a package manager. `args` must be passed to the task's command,
+/// or reported as unsupported, never ignored.
+type ManagerTask = fn(&str, &[&str], bool) -> Result<CommandOutput, Report<KeeperError>>;
+
 pub fn run_task(
     runner: &str,
     task_name: &str,
@@ -227,10 +231,7 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<i32, Report<KeeperError>> {
-    let mut queue: HashMap<
-        &str,
-        fn(&str, &[&str], &[&str], bool) -> Result<CommandOutput, Report<KeeperError>>,
-    > = HashMap::new();
+    let mut queue: HashMap<&str, ManagerTask> = HashMap::new();
     if maven::is_available() {
         if maven::is_command_available() {
             queue.insert("maven", maven::run_task);
@@ -538,7 +539,7 @@ pub fn run_task(
 
 fn run_manager_task(
     runner: &str,
-    task: fn(&str, &[&str], &[&str], bool) -> Result<CommandOutput, Report<KeeperError>>,
+    task: ManagerTask,
     task_name: &str,
     task_args: &[&str],
     global_args: &[&str],
@@ -550,7 +551,9 @@ fn run_manager_task(
             .bold()
             .blue()
     );
-    let command_output = task(task_name, task_args, global_args, verbose)?;
+    // `tk test -run Foo` and `tk build -- --release`: both are arguments of the task's command
+    let args = [task_args, global_args].concat();
+    let command_output = task(task_name, &args, verbose)?;
     if std::env::var("TK_TASK_ID").is_ok() {
         send_notification(&command_output, task_name, task_args);
     }
