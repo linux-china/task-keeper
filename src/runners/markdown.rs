@@ -22,8 +22,12 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .map(|dir| dir.join("README.md"))
         .and_then(std::fs::read_to_string)
         .change_context(KeeperError::InvalidReadmeMd)?;
+    Ok(parse_tasks(&readme_md))
+}
+
+fn parse_tasks(readme_md: &str) -> Vec<Task> {
     let mut tasks: Vec<Task> = vec![];
-    for (info, code) in find_fenced_code_blocks(&readme_md) {
+    for (info, code) in find_fenced_code_blocks(readme_md) {
         // format as {#name first=second} {#name}
         let Some(brace) = info.find('{') else { continue };
         let markdown_attributes = info[brace..].trim();
@@ -33,32 +37,39 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         let language = info[..brace].trim();
         let attributes = parse_markdown_attributes(markdown_attributes);
         let Some(name) = attributes.get("id") else { continue };
-        let code_runner = attributes.get("class").cloned().unwrap_or("".to_string());
+        let classes = attributes.get("class").cloned().unwrap_or("".to_string());
         let description = attributes.get("desc").cloned().unwrap_or("".to_string());
-        let code = code.trim();
-        if code.is_empty() {
+        if code.trim().is_empty() {
             continue;
         }
         let runner2 = match language {
-            "javascript" | "typescript" => {
-                if !code_runner.is_empty() {
-                    code_runner.split(' ').next().unwrap().to_owned()
-                } else if which::which("bun").is_ok() {
-                    // make bun as default JS/TS engine
-                    "bun".to_owned()
-                } else {
-                    "node".to_owned()
-                }
-            }
+            "javascript" | "typescript" => find_js_engine(&classes),
             "shell" | "sh" => "sh".to_owned(),
             "java" | "jshelllanguage" => "java".to_owned(),
             "kotlin" => "kt".to_owned(),
             "groovy" => "groovy".to_owned(),
             _ => continue,
         };
-        tasks.push(parse_task_from_code_block(name, code, &runner2, &description));
+        // the code is passed as it is: the indentation of its first line is needed to dedent the block
+        tasks.push(parse_task_from_code_block(name, &code, &runner2, &description));
     }
-    Ok(tasks)
+    tasks
+}
+
+/// JS/TS engine of a code block: the first class that is an engine. Other classes, such as `.copy` for
+/// a site generator, are ignored, and the code never goes to `sh`.
+fn find_js_engine(classes: &str) -> String {
+    let engine = classes
+        .split(' ')
+        .find(|class| matches!(*class, "node" | "deno" | "bun"));
+    if let Some(engine) = engine {
+        engine.to_owned()
+    } else if which::which("bun").is_ok() {
+        // make bun as default JS/TS engine
+        "bun".to_owned()
+    } else {
+        "node".to_owned()
+    }
 }
 
 /// Fenced code blocks of the markdown text in document order, as (info string, code).
@@ -108,13 +119,18 @@ fn strip_prompt(line: &str) -> &str {
 
 /// Remove the indentation shared by all non-blank lines, e.g. a code block nested in a list item,
 /// while the relative indentation inside the block is kept.
+/// Only spaces and tabs are indentation: a full-width space is content.
 fn dedent(lines: Vec<&str>) -> Vec<&str> {
     let indent = lines
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
-        .min()
-        .unwrap_or(0);
+        .map(|line| &line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
+        .reduce(|shared, indent| {
+            let len = shared.bytes().zip(indent.bytes()).take_while(|(a, b)| a == b).count();
+            &shared[..len]
+        })
+        .unwrap_or("")
+        .len();
     lines
         .into_iter()
         .map(|line| if line.trim().is_empty() { "" } else { &line[indent..] })
@@ -149,7 +165,12 @@ fn parse_task_from_code_block(
     description: &str,
 ) -> Task {
     // the script runs as it's written: blank lines, comments and indentation matter in a heredoc
-    let lines = dedent(code_block.lines().map(strip_prompt).collect());
+    // dedent first: a stripped prompt has no indentation, so nothing would be shared with the other lines
+    let mut lines = dedent(code_block.lines().collect());
+    if runner2 == "sh" {
+        // `$` is code in other languages, e.g. `$ = cheerio.load(html)`, or text of a multi-line string
+        lines = lines.into_iter().map(strip_prompt).collect();
+    }
     let script = lines.join("\n").trim_matches('\n').to_string();
     let command_lines = shell_command_lines(&script);
     let task_desc = if description.is_empty() {
@@ -332,6 +353,77 @@ mod tests {
         let task = parse_task_from_code_block("demo", "cargo build \\\n  --release\n", "sh", "");
         assert_eq!(task.description, "cargo build --release");
         assert_eq!(task.code_block.as_deref(), Some("cargo build \\\n  --release"));
+    }
+
+    #[test]
+    fn test_dedent() {
+        assert_eq!(dedent(vec!["  a", "", "    b", " \t ", "  c"]), vec!["a", "", "  b", "", "c"]);
+        assert_eq!(dedent(vec!["\ta", "\t  b"]), vec!["a", "  b"]);
+        // tabs and spaces are not mixed up
+        assert_eq!(dedent(vec!["\ta", "  b"]), vec!["\ta", "  b"]);
+        // a full-width space takes 3 bytes and is not indentation
+        assert_eq!(dedent(vec!["  a", "\u{3000}b"]), vec!["  a", "\u{3000}b"]);
+        assert_eq!(dedent(vec!["  a", "  \u{3000}b"]), vec!["a", "\u{3000}b"]);
+        assert!(dedent(vec![]).is_empty());
+    }
+
+    #[test]
+    fn test_parse_js_engine() {
+        let text = "```javascript {#js1 .deno}\n1\n```\n\n```typescript {#js2 .copy .node}\n1\n```\n";
+        let tasks = parse_tasks(text);
+        let engines: Vec<(&str, &str)> = tasks
+            .iter()
+            .map(|t| (t.name.as_str(), t.runner2.as_deref().unwrap()))
+            .collect();
+        assert_eq!(engines, vec![("js1", "deno"), ("js2", "node")]);
+        // an unknown class falls back to the default engine, and never to `sh`
+        let default_engine = find_js_engine("");
+        assert!(["bun", "node"].contains(&default_engine.as_str()));
+        for class in [".copy", ".sh", ".js", ".line-numbers"] {
+            let tasks = parse_tasks(&format!("```javascript {{#hello {class}}}\nconsole.log(`a > b`);\n```\n"));
+            assert_eq!(tasks[0].runner2.as_deref(), Some(default_engine.as_str()), "{class}");
+        }
+    }
+
+    #[test]
+    fn test_prompt_is_stripped_for_shell_only() {
+        let code = "let $;\n$ = 5;\nconsole.log(`\n$ 5.00  \n`);";
+        let block = |info: &str, code: &str| {
+            let tasks = parse_tasks(&format!("```{info}\n{code}\n```\n"));
+            tasks[0].code_block.clone().unwrap()
+        };
+        for info in ["javascript {#demo .node}", "typescript {#demo}", "java {#demo}", "kotlin {#demo}", "groovy {#demo}"] {
+            assert_eq!(block(info, code), code, "{info}");
+        }
+        for info in ["shell {#demo}", "sh {#demo}"] {
+            assert_eq!(block(info, "$ echo hi\n$ echo $HOME"), "echo hi\necho $HOME", "{info}");
+        }
+    }
+
+    /// From the README text to the output of the script.
+    #[test]
+    #[cfg(unix)]
+    fn test_run_heredoc_nested_in_list() {
+        let expected = "  hello\nAFTER\n";
+        let blocks = [
+            // top level
+            "```shell {#demo}\ncat > \"$1\" <<EOF\n  hello\nEOF\necho AFTER >> \"$1\"\n```\n",
+            // in a list item
+            "- item\n\n  ```shell {#demo}\n  cat > \"$1\" <<EOF\n    hello\n  EOF\n  echo AFTER >> \"$1\"\n  ```\n",
+            // in a list item with prompts
+            "- item\n\n  ```shell {#demo}\n  $ cat > \"$1\" <<EOF\n    hello\n  EOF\n  $ echo AFTER >> \"$1\"\n  ```\n",
+            // indented by tabs, with a blank line at the beginning
+            "1. item\n\n\t```shell {#demo}\n\n\tcat > \"$1\" <<EOF\n\t  hello\n\tEOF\n\techo AFTER >> \"$1\"\n\t```\n",
+        ];
+        for text in blocks {
+            let tasks = parse_tasks(text);
+            assert_eq!(tasks.len(), 1, "{text}");
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let path = file.path().to_str().unwrap();
+            let output = run_shell_code_block(tasks[0].code_block.as_deref().unwrap(), &[path], false).unwrap();
+            assert!(output.status.success(), "{text}");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), expected, "{text}");
+        }
     }
 
     #[test]

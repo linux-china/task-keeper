@@ -356,13 +356,16 @@ curl https://httpbin.org/ip
 
 Now only `shell`, `sh`, `javascript` and `typescript` are supported.
 
-Run JavaScript/TypeScript by `node` or `deno`:
+Run JavaScript/TypeScript by `node`, `deno` or `bun`:
 
 ~~~markdown
 ```javascript {#task_name .deno}
 console.log("hello world");
 ```
 ~~~
+
+Without one of these classes, `bun` is used if it's installed, otherwise `node`. Other classes, such as `.copy`, are
+ignored.
 
 # Task options/params and global options
 
