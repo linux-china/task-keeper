@@ -26,6 +26,11 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// `invoke` installed by uv, whose directory may not be in PATH, or the one in PATH.
+fn invoke_command() -> String {
+    get_uv_tool_path("invoke").unwrap_or_else(|| "invoke".to_owned())
+}
+
 pub fn is_command_available() -> bool {
     get_uv_tool_path("invoke").is_some() || which("invoke").is_ok()
 }
@@ -39,7 +44,7 @@ pub fn install() -> Result<CommandOutput, Report<KeeperError>> {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let json_text = capture_command_output("invoke", &["--list", "--list-format=json"])
+    let json_text = capture_command_output(&invoke_command(), &["--list", "--list-format=json"])
         .map(|output| String::from_utf8(output.stdout).unwrap_or("{}".to_owned()))?;
     serde_json::from_str::<TasksPy>(&json_text)
         .map(|tasks_py| {
@@ -72,11 +77,7 @@ pub fn run_task(
     args.extend(global_args);
     args.push(task);
     args.extend(task_args);
-    if let Some(invoke) = get_uv_tool_path("invoke") {
-        run_command(&invoke, &args, verbose)
-    } else {
-        run_command("invoke", &args, verbose)
-    }
+    run_command(&invoke_command(), &args, verbose)
 }
 
 #[cfg(test)]
