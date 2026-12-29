@@ -50,12 +50,26 @@ pub fn run_task(
 ) -> Result<CommandOutput, Report<KeeperError>> {
     let package_json = parse_package_json()?;
     let command_name = get_npm_command(&package_json);
+    let args = build_args(command_name, task, task_args, global_args);
+    run_command(command_name, &args, verbose)
+}
+
+fn build_args<'a>(
+    command_name: &str,
+    task: &'a str,
+    task_args: &[&'a str],
+    global_args: &[&'a str],
+) -> Vec<&'a str> {
     let mut args = vec![];
     args.extend(global_args);
     args.push("run");
     args.push(task);
+    // npm takes options after the script name as its own, while pnpm and yarn pass `--` to the script
+    if command_name == "npm" && !task_args.is_empty() {
+        args.push("--");
+    }
     args.extend(task_args);
-    run_command(command_name, &args, verbose)
+    args
 }
 
 #[cfg(test)]
@@ -73,6 +87,21 @@ mod tests {
         assert!(!is_hook_script("postcss", has_script));
         assert!(!is_hook_script("prepare", has_script));
         assert!(!is_hook_script("build", has_script));
+    }
+
+    #[test]
+    fn test_build_args() {
+        assert_eq!(
+            build_args("npm", "hello", &["--name", "linux_china"], &["--silent"]),
+            ["--silent", "run", "hello", "--", "--name", "linux_china"]
+        );
+        assert_eq!(build_args("npm", "hello", &[], &[]), ["run", "hello"]);
+        for command_name in ["pnpm", "yarn", "bun"] {
+            assert_eq!(
+                build_args(command_name, "hello", &["--name", "linux_china"], &[]),
+                ["run", "hello", "--name", "linux_china"]
+            );
+        }
     }
 
     #[test]

@@ -61,11 +61,32 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
+    let args = build_args(task, task_args, global_args);
+    run_command(&get_go_task_command().unwrap(), &args, verbose)
+}
+
+/// Arguments after `--` are available as `{{.CLI_ARGS}}`, otherwise go-task takes them as its own options
+/// or other tasks. Leading `NAME=value` arguments are variables of go-task, and must be before `--`.
+fn build_args<'a>(task: &'a str, task_args: &[&'a str], global_args: &[&'a str]) -> Vec<&'a str> {
+    let variable_count = task_args.iter().take_while(|arg| is_variable(arg)).count();
+    let (variables, cli_args) = task_args.split_at(variable_count);
     let mut args = vec![];
     args.extend(global_args);
     args.push(task);
-    args.extend(task_args);
-    run_command(&get_go_task_command().unwrap(), &args, verbose)
+    args.extend(variables);
+    if !cli_args.is_empty() {
+        args.push("--");
+        args.extend(cli_args);
+    }
+    args
+}
+
+fn is_variable(arg: &str) -> bool {
+    arg.split_once('=').is_some_and(|(name, _)| {
+        !name.starts_with(|c: char| c.is_ascii_digit())
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 fn get_go_task_command() -> Option<String> {
@@ -173,6 +194,29 @@ task: Available tasks for this project:
             ])
         );
         assert!(parse("task: No tasks available\n").is_empty());
+    }
+
+    #[test]
+    fn test_build_args() {
+        assert_eq!(
+            build_args("hello", &["--name", "linux_china"], &["--silent"]),
+            ["--silent", "hello", "--", "--name", "linux_china"]
+        );
+        assert_eq!(build_args("hello", &["Jackie"], &[]), ["hello", "--", "Jackie"]);
+        assert_eq!(build_args("hello", &[], &[]), ["hello"]);
+    }
+
+    #[test]
+    fn test_build_args_with_variables() {
+        assert_eq!(build_args("hello", &["NAME=jack"], &[]), ["hello", "NAME=jack"]);
+        assert_eq!(
+            build_args("hello", &["NAME=jack", "_v2=", "--define", "A=b"], &[]),
+            ["hello", "NAME=jack", "_v2=", "--", "--define", "A=b"]
+        );
+        // not variables
+        for arg in ["--name=jack", "https://example.com/?a=b", "=x", "1a=b"] {
+            assert_eq!(build_args("hello", &[arg], &[]), ["hello", "--", arg]);
+        }
     }
 
     #[test]

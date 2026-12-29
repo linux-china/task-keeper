@@ -307,6 +307,9 @@ tasks:
     silent: true
 ```
 
+Task options and params are available as `{{.CLI_ARGS}}`, and leading `NAME=value` params are variables:
+`tk hello - NAME=Jackie --option1` runs `task hello NAME=Jackie -- --option1`.
+
 ### Amber - Amberfile
 
 ```
