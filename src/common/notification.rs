@@ -1,4 +1,5 @@
 use crate::command_utils::{exit_code, CommandOutput, SigpipeIgnoredGuard};
+use anyhow::Context;
 use minio::s3::builders::ObjectContent;
 use minio::s3::creds::StaticProvider;
 use minio::s3::http::BaseUrl;
@@ -8,6 +9,16 @@ use minio::s3::{MinioClient, MinioClientBuilder};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+
+/// Set for child processes to the `TK_TASK_ID` that is already reported by this process
+const REPORTED_TASK_ID: &str = "TK_REPORTED_TASK_ID";
+
+/// `TK_TASK_ID` if notifications should be sent by this process
+static TASK_ID: OnceLock<String> = OnceLock::new();
+
+/// Tasks finished by this process, whose outputs are saved to the same S3 object
+static FINISHED_TASKS: Mutex<Vec<FinishedTask>> = Mutex::new(Vec::new());
 
 #[derive(Serialize, Deserialize, Debug)]
 struct Notification {
@@ -19,12 +30,42 @@ struct Notification {
     stderr: Option<String>,
 }
 
+struct FinishedTask {
+    name: String,
+    output: String,
+}
+
+/// Enable notifications if `TK_TASK_ID` is set. It should be called after `.env` is loaded, and before any task.
+///
+/// Tasks inherit `TK_TASK_ID`, and tk called by a task doesn't send notifications for the same ID again,
+/// because its output is part of the task's output. Another ID given by the task is still reported.
+pub fn init_notification() {
+    let Ok(task_id) = env::var("TK_TASK_ID") else {
+        return;
+    };
+    if env::var(REPORTED_TASK_ID).is_ok_and(|reported| reported == task_id) {
+        return;
+    }
+    unsafe {
+        env::set_var(REPORTED_TASK_ID, &task_id);
+    }
+    let _ = TASK_ID.set(task_id);
+}
+
+pub fn is_notification_enabled() -> bool {
+    TASK_ID.get().is_some()
+}
+
+/// Send the result of a finished task or command, if notifications are enabled.
+/// Failures are printed to stderr, and the exit code of tk is not affected.
 pub fn send_notification(
     command_output: &CommandOutput,
     command_name: &str,
     command_args: &[&str],
 ) {
-    let task_id = env::var("TK_TASK_ID").unwrap();
+    let Some(task_id) = TASK_ID.get() else {
+        return;
+    };
     // Create a notification object
     let notification = Notification {
         task_id: task_id.clone(),
@@ -42,7 +83,7 @@ pub fn send_notification(
         if env::var("S3_BUCKET").is_ok() {
             save_oss(&notification).await.unwrap_or_else(|err| {
                 // no `eprintln!`, which panics if stderr is closed and SIGPIPE is ignored
-                let _ = writeln!(std::io::stderr(), "Failed to save to OSS: {}", err);
+                let _ = writeln!(std::io::stderr(), "Failed to save to OSS: {}", describe_error(&err));
             });
         }
         // Send the notification asynchronously
@@ -50,70 +91,160 @@ pub fn send_notification(
             send_nats_message(&nats_url, &notification)
                 .await
                 .unwrap_or_else(|err| {
-                    let _ = writeln!(std::io::stderr(), "Failed to send NATS message: {}", err);
+                    let _ = writeln!(std::io::stderr(), "Failed to send NATS message: {}", describe_error(&err));
                 });
         }
     })
 }
 
+/// Error with its causes; messages of the clients often include that of the cause already.
+fn describe_error(err: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in err.chain().map(|cause| cause.to_string()) {
+        if text.is_empty() {
+            text = cause;
+        } else if !text.contains(&cause) {
+            text.push_str(": ");
+            text.push_str(&cause);
+        }
+    }
+    text
+}
+
 async fn send_nats_message(nats_url: &str, notification: &Notification) -> anyhow::Result<()> {
-    if let Ok(client) = async_nats::connect(nats_url).await {
-        client
-            .publish(
-                "task-keeper",
-                serde_json::to_vec(notification).unwrap().into(),
-            )
-            .await?;
-        client.flush().await?;
-    }
+    let client = async_nats::connect(nats_url).await?;
+    client
+        .publish("task-keeper", serde_json::to_vec(notification)?.into())
+        .await?;
+    client.flush().await?;
     Ok(())
 }
 
+/// Save outputs of all finished tasks, because the object name is the same for `tk a b`.
+/// tk stops at the first failed task, so the status of the last one is the status of all.
 async fn save_oss(notification: &Notification) -> anyhow::Result<()> {
-    let s3_bucket = env::var("S3_BUCKET")?;
-    let object_name = &notification.task_id;
-    if let Ok(minio_client) = create_oss_client() {
-        let mut text = String::new();
-        if let Some(stdout) = &notification.stdout {
-            text.push_str(stdout);
-        }
-        if let Some(stderr) = &notification.stderr {
-            text.push_str(stderr);
-        }
-        let content = ObjectContent::from(text);
-        let mut user_metadata = Multimap::new();
-        user_metadata.insert("status".to_string(), notification.status.to_string());
-        user_metadata.insert("command".to_string(), notification.command_name.to_string());
-        minio_client
-            .put_object_content(&s3_bucket, object_name, content)?
-            .content_type("text/plain".to_string())
-            .user_metadata(Some(user_metadata))
-            .build()
-            .send()
-            .await?;
-    }
+    let (names, text) = {
+        let mut tasks = FINISHED_TASKS.lock().unwrap();
+        tasks.push(FinishedTask {
+            name: notification.command_name.clone(),
+            output: [&notification.stdout, &notification.stderr]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect(),
+        });
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        (names.join(" "), join_outputs(&tasks))
+    };
+    let s3_bucket = required_env("S3_BUCKET")?;
+    let minio_client = create_oss_client()?;
+    // the prefix is required, otherwise the request is refused by the client
+    let mut user_metadata = Multimap::new();
+    user_metadata.insert("x-amz-meta-status".to_string(), notification.status.to_string());
+    user_metadata.insert("x-amz-meta-command".to_string(), encode_metadata(&names));
+    minio_client
+        .put_object_content(&s3_bucket, &notification.task_id, ObjectContent::from(text))?
+        .content_type("text/plain".to_string())
+        .user_metadata(Some(user_metadata))
+        .build()
+        .send()
+        .await?;
     Ok(())
 }
 
-pub fn create_oss_client() -> Result<MinioClient, Box<dyn std::error::Error + Send + Sync>> {
-    let s3_endpoint_url = env::var("S3_ENDPOINT_URL")?;
-    let s3_access_key = env::var("S3_ACCESS_KEY")?;
-    let s3_secret_key = env::var("S3_SECRET_KEY")?;
-    let s3_region = env::var("S3_REGION");
-    let s3_virtual_style = env::var("S3_VIRTUAL_STYLE").unwrap_or("0".to_string());
-
-    let mut base_url = s3_endpoint_url.parse::<BaseUrl>()?;
-    if let Ok(region) = s3_region {
-        base_url.region = Region::new(region)?;
+/// Output of the only task as it is, or outputs of all tasks with their names as titles.
+fn join_outputs(tasks: &[FinishedTask]) -> String {
+    if let [task] = tasks {
+        return task.output.clone();
     }
-    if s3_virtual_style == "1" {
+    let mut text = String::new();
+    for task in tasks {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("[tk] execute {}\n{}", task.name, task.output));
+    }
+    text
+}
+
+/// Metadata is sent as HTTP headers and only ASCII is portable, so other characters are percent-encoded.
+fn encode_metadata(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b' '..=b'~' if b != b'%' => (b as char).to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
+fn required_env(name: &str) -> anyhow::Result<String> {
+    env::var(name).with_context(|| name.to_string())
+}
+
+fn is_true(value: &str) -> bool {
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+fn create_oss_client() -> anyhow::Result<MinioClient> {
+    let s3_endpoint_url = required_env("S3_ENDPOINT_URL")?;
+    let s3_access_key = required_env("S3_ACCESS_KEY")?;
+    let s3_secret_key = required_env("S3_SECRET_KEY")?;
+
+    let mut base_url = s3_endpoint_url
+        .parse::<BaseUrl>()
+        .context("S3_ENDPOINT_URL")?;
+    if let Ok(region) = env::var("S3_REGION") {
+        base_url.region = Region::new(region).context("S3_REGION")?;
+    }
+    // already enabled by the client for endpoints of AWS and Aliyun OSS
+    if env::var("S3_VIRTUAL_STYLE").is_ok_and(|value| is_true(&value)) {
         base_url.virtual_style = true;
     }
 
     let static_provider = StaticProvider::new(&s3_access_key, &s3_secret_key, None);
-
-    let client = MinioClientBuilder::new(base_url.clone())
+    let client = MinioClientBuilder::new(base_url)
         .provider(Some(static_provider))
         .build()?;
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_true() {
+        for value in ["1", "true", "TRUE", "True"] {
+            assert!(is_true(value), "{}", value);
+        }
+        for value in ["", "0", "false", "2"] {
+            assert!(!is_true(value), "{}", value);
+        }
+    }
+
+    #[test]
+    fn test_describe_error() {
+        let err = anyhow::anyhow!("refused").context("IO error: refused").context("S3");
+        assert_eq!(describe_error(&err), "S3: IO error: refused");
+    }
+
+    #[test]
+    fn test_join_outputs() {
+        let task = |name: &str, output: &str| FinishedTask {
+            name: name.to_string(),
+            output: output.to_string(),
+        };
+        assert_eq!(join_outputs(&[task("a", "1")]), "1");
+        assert_eq!(
+            join_outputs(&[task("a", "1"), task("b", ""), task("b", "2\n")]),
+            "[tk] execute a\n1\n[tk] execute b\n[tk] execute b\n2\n"
+        );
+    }
+
+    #[test]
+    fn test_encode_metadata() {
+        assert_eq!(encode_metadata("npm run build:prod"), "npm run build:prod");
+        assert_eq!(encode_metadata("构建 100%\n"), "%E6%9E%84%E5%BB%BA 100%25%0A");
+    }
 }

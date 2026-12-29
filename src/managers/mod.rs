@@ -544,9 +544,7 @@ pub fn run_task(
     // `tk test -run Foo` and `tk build -- --release`: both are arguments of the task's command
     let args = [task_args, global_args].concat();
     let command_output = task(task_name, &args, verbose)?;
-    if std::env::var("TK_TASK_ID").is_ok() {
-        send_notification(&command_output, task_name, task_args);
-    }
+    send_notification(&command_output, task_name, task_args);
     command_output.ensure_success(task_name)
 }
 

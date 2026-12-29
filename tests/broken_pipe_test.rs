@@ -16,6 +16,10 @@ fn run_with_closed_stdout(command: &mut Command, dir: &Path) -> Output {
         .current_dir(dir)
         .env("HOME", dir)
         .env_remove("TK_TASK_ID")
+        // the tests may be run by tk with notifications enabled
+        .env_remove("TK_REPORTED_TASK_ID")
+        .env_remove("S3_BUCKET")
+        .env_remove("NATS_URL")
         .stdin(Stdio::null())
         .stdout(writer)
         .stderr(Stdio::piped())

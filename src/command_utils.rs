@@ -1,3 +1,4 @@
+use crate::common::notification::is_notification_enabled;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
@@ -326,7 +327,7 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
     if verbose {
         println!("[tk] command line:  {:?}", command);
     }
-    if std::env::var("TK_TASK_ID").is_ok() {
+    if is_notification_enabled() {
         return intercept_output(&mut command);
     }
     let _guard = RunningChildGuard::new();

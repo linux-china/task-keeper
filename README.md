@@ -441,19 +441,26 @@ Snippets justfile: `$HOME/.tk/snippets.just`.
 
 # Notification
 
-Please set `TK_TASK_ID` for task unique name, and Task Keeper will send notification when the task finished.
+Please set `TK_TASK_ID` for task unique name, and Task Keeper will send notification when the task finished,
+including the command line after double dash, such as `tk -- npm run build`.
 
-* NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject.
+* NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject. One message for each task.
 * Output saved on OSS: `TK_TASK_ID` environment variable to set OSS object name, such as `tasks/random-uuid`.
-  to set OSS object name.
+  With multiple tasks, such as `tk lint test`, the object contains outputs of all tasks.
+  Exit code and task names are saved as metadata `x-amz-meta-status` and `x-amz-meta-command`.
     - `S3_ENDPOINT_URL`: such as `http://minio.example.com:9000`
     - `S3_ACCESS_KEY`: access key for S3
     - `S3_SECRET_KEY`: access secret for S3
     - `S3_BUCKET`: bucket name for S3
     - `S3_REGION`: region for S3, such as `us-east-1`
-    - `S3_VIRTUAL_STYLE`: for MinIO, you don't need to set this, but for Aliyun OSS, you need to set this to `true` to
-      use
-      virtual-hosted-style requests.
+    - `S3_VIRTUAL_STYLE`: `true` or `1` to use virtual-hosted-style requests. You don't need to set this for MinIO,
+      or for AWS and Aliyun OSS(`*.aliyuncs.com`), which use virtual-hosted-style requests automatically.
+      Please set it for other services that don't accept path-style requests.
+
+If notification fails, the reason is printed to stderr, and the exit code is still that of the task.
+
+If a task calls `tk` again, no notification is sent for the inner tasks, because their output is part of the task's
+output. Please set another `TK_TASK_ID` for the inner `tk` if you want it.
 
 **Tips**: Notification is useful for CI/CD.
 

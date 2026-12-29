@@ -107,9 +107,7 @@ pub fn run_runner_task(
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
     let command_output = runners::run_task(runner, task_name, task_args, global_args, verbose)?;
-    if std::env::var("TK_TASK_ID").is_ok() {
-        send_notification(&command_output, task_name, task_args);
-    }
+    send_notification(&command_output, task_name, task_args);
     command_output.ensure_success(task_name)
 }
 

@@ -1,4 +1,5 @@
 use crate::app::{build_app, get_direct_command};
+use crate::common::notification::{init_notification, send_notification};
 use crate::errors::KeeperError;
 use crate::keeper::{list_all_runner_tasks, run_tasks};
 use crate::models::TaskContext;
@@ -164,6 +165,8 @@ fn main() {
         if !no_dotenv {
             load_env();
         }
+        // `TK_TASK_ID` may be set by .env
+        init_notification();
         // inject polyglot for tasks
         polyglot::inject_languages();
         // setup path
@@ -173,10 +176,12 @@ fn main() {
         if let Some(command_and_args) = get_direct_command(&matches, &argv) {
             // execute command line after double dash
             match command_utils::run_command(command_and_args[0], &command_and_args[1..], verbose) {
-                Ok(output) if !output.status.success() => {
-                    std::process::exit(command_utils::exit_code(&output.status));
+                Ok(output) => {
+                    send_notification(&output, command_and_args[0], &command_and_args[1..]);
+                    if !output.status.success() {
+                        std::process::exit(command_utils::exit_code(&output.status));
+                    }
                 }
-                Ok(_) => {}
                 Err(err) => {
                     eprintln!("{}", err.to_string());
                     std::process::exit(1);

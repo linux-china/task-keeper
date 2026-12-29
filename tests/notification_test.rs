@@ -1,0 +1,181 @@
+//! Notifications of `TK_TASK_ID`, received by fake S3 and NATS servers
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
+
+type Received = Arc<Mutex<Vec<String>>>;
+
+/// Start a server on a random port, and return its address and what it receives.
+fn start_server(handle: fn(TcpStream, &Received)) -> (String, Received) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let received = Received::default();
+    let server_received = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let received = server_received.clone();
+            std::thread::spawn(move || handle(stream.unwrap(), &received));
+        }
+    });
+    (address, received)
+}
+
+/// Record `<path> <status> <command>\n<body>` of uploaded objects.
+fn handle_s3(stream: TcpStream, received: &Received) {
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut request = String::new();
+        if reader.read_line(&mut request).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut headers = std::collections::HashMap::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            match line.trim_end().split_once(':') {
+                Some((name, value)) => headers.insert(name.to_lowercase(), value.trim().to_string()),
+                None => break,
+            };
+        }
+        let mut body = vec![0; headers["content-length"].parse().unwrap()];
+        reader.read_exact(&mut body).unwrap();
+        received.lock().unwrap().push(format!(
+            "{} {} {}\n{}",
+            request.split(' ').nth(1).unwrap(),
+            headers["x-amz-meta-status"],
+            headers["x-amz-meta-command"],
+            String::from_utf8(body).unwrap()
+        ));
+        writer
+            .write_all(b"HTTP/1.1 200 OK\r\nETag: \"1\"\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    }
+}
+
+/// Record `<task_id> <command_name> <status>` of published messages.
+fn handle_nats(stream: TcpStream, received: &Received) {
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    let info = r#"INFO {"server_id":"1","version":"2.10.0","max_payload":1048576,"proto":1}"#;
+    writer.write_all(format!("{}\r\n", info).as_bytes()).unwrap();
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        if line.starts_with("PING") {
+            writer.write_all(b"PONG\r\n").unwrap();
+        } else if line.starts_with("PUB task-keeper ") {
+            let size: usize = line.split_whitespace().last().unwrap().parse().unwrap();
+            let mut payload = vec![0; size + 2];
+            reader.read_exact(&mut payload).unwrap();
+            let message: serde_json::Value = serde_json::from_slice(&payload[..size]).unwrap();
+            received.lock().unwrap().push(format!(
+                "{} {} {}",
+                message["task_id"].as_str().unwrap(),
+                message["command_name"].as_str().unwrap(),
+                message["status"]
+            ));
+        }
+        line.clear();
+    }
+}
+
+/// Run tk with `TK_TASK_ID=id1` in a directory with tasks in README.md.
+fn run_tk(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
+    let dir = tempfile::tempdir().unwrap();
+    write_tasks(dir.path());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+    // the tests may be run by tk with notifications enabled
+    for name in ["TK_REPORTED_TASK_ID", "S3_BUCKET", "S3_REGION", "S3_VIRTUAL_STYLE", "NATS_URL"] {
+        command.env_remove(name);
+    }
+    command
+        .args(args)
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("NO_PROXY", "*")
+        .env("TK", env!("CARGO_BIN_EXE_tk"))
+        .env("TK_TASK_ID", "id1")
+        .envs(env_vars.iter().copied())
+        .output()
+        .unwrap()
+}
+
+fn write_tasks(dir: &Path) {
+    let tasks = [
+        ("a", "echo out-a"),
+        ("b", "echo out-b >&2; exit 3"),
+        ("same-id", "$TK a"),
+        ("other-id", "TK_TASK_ID=id2 $TK a"),
+    ];
+    let text: String = tasks
+        .iter()
+        .map(|(name, code)| format!("```shell {{#{}}}\n{}\n```\n\n", name, code))
+        .collect();
+    std::fs::write(dir.join("README.md"), text).unwrap();
+}
+
+fn s3_env_vars(endpoint: &str) -> [(&str, &str); 5] {
+    [
+        ("S3_BUCKET", "bucket"),
+        ("S3_ENDPOINT_URL", endpoint),
+        ("S3_ACCESS_KEY", "access"),
+        ("S3_SECRET_KEY", "secret"),
+        ("S3_REGION", "us-east-1"),
+    ]
+}
+
+#[test]
+fn test_s3_object_has_outputs_of_all_tasks() {
+    let (address, received) = start_server(handle_s3);
+    let endpoint = format!("http://{}", address);
+    let output = run_tk(&["a", "b"], &s3_env_vars(&endpoint));
+    assert_eq!(output.status.code(), Some(3), "{:?}", output);
+    assert_eq!(
+        *received.lock().unwrap(),
+        [
+            "/bucket/id1 0 a\nout-a\n",
+            "/bucket/id1 3 a b\n[tk] execute a\nout-a\n[tk] execute b\nout-b\n",
+        ],
+        "{:?}",
+        output
+    );
+}
+
+#[test]
+fn test_nats_messages() {
+    for (args, messages) in [
+        (vec!["a", "b"], vec!["id1 a 0", "id1 b 3"]),
+        // command line after double dash
+        (vec!["--", "sh", "-c", "exit 4"], vec!["id1 sh 4"]),
+        // tk called by the task doesn't report the same ID again
+        (vec!["same-id"], vec!["id1 same-id 0"]),
+        (vec!["other-id"], vec!["id2 a 0", "id1 other-id 0"]),
+    ] {
+        let (address, received) = start_server(handle_nats);
+        let output = run_tk(&args, &[("NATS_URL", &address)]);
+        assert_eq!(*received.lock().unwrap(), messages, "{:?} {:?}", args, output);
+    }
+}
+
+#[test]
+fn test_failures_are_reported() {
+    // nothing listens on the port after the listener is dropped
+    let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    for (env_vars, message) in [
+        (vec![("NATS_URL", address.as_str())], "Failed to send NATS message: "),
+        (
+            vec![("S3_BUCKET", "bucket")],
+            "Failed to save to OSS: S3_ENDPOINT_URL: environment variable not found",
+        ),
+    ] {
+        let output = run_tk(&["a"], &env_vars);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{}", stderr);
+        // the task itself is successful
+        assert!(output.status.success(), "{:?}", output);
+    }
+}
