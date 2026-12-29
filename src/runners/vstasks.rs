@@ -1,42 +1,100 @@
 use crate::command_utils::{
-    run_command_by_shell, run_command_with_env_vars, split_command_line, CommandOutput,
+    exit_code, print_line, run_command_by_shell, run_command_with_env_vars, split_command_line,
+    CommandOutput, SigpipeIgnoredGuard,
 };
+use crate::common::{get_npm_command, parse_package_json, PackageJson};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
+use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
 use jsonc_parser::parse_to_serde_value;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
+use std::io::Write;
 use std::path::Path;
+use std::process::ExitStatus;
+use std::sync::{Mutex, Once, OnceLock};
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Deserialize, Debug, Default)]
 struct TasksJson {
-    pub version: String,
-    pub tasks: Option<Vec<VSTask>>,
+    /// parsed one by one, so that an unsupported task doesn't affect the others
+    tasks: Option<Vec<serde_json::Value>>,
 }
 
-impl TasksJson {
-    pub fn find_task(&self, task_name: &str) -> Option<VSTask> {
-        if let Some(tasks) = &self.tasks {
-            let result = tasks.iter().find(|task| {
-                if let Some(label) = &task.label {
-                    label == task_name
-                } else {
-                    false
-                }
-            });
-            if let Some(task) = result {
-                return Some(task.clone());
-            }
+/// `command` or one of `args`: a string, strings joined by space, or `{"value": "a b", "quoting": "strong"}`
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(from = "CommandStringValue")]
+struct CommandString {
+    value: String,
+    /// quotes to use in the shell, `None` for a string which is quoted only if necessary
+    quoting: Option<Quoting>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Quoting {
+    Escape,
+    Strong,
+    Weak,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "expected a string, an array of strings, or an object with `value`")]
+enum CommandStringValue {
+    Plain(StringOrWords),
+    Quoted {
+        value: StringOrWords,
+        quoting: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrWords {
+    Text(String),
+    Words(Vec<String>),
+}
+
+impl StringOrWords {
+    fn into_string(self) -> String {
+        match self {
+            StringOrWords::Text(text) => text,
+            StringOrWords::Words(words) => words.join(" "),
         }
-        None
+    }
+}
+
+impl From<CommandStringValue> for CommandString {
+    fn from(value: CommandStringValue) -> Self {
+        match value {
+            CommandStringValue::Plain(value) => CommandString {
+                value: value.into_string(),
+                quoting: None,
+            },
+            CommandStringValue::Quoted { value, quoting } => CommandString {
+                value: value.into_string(),
+                quoting: Some(match quoting.unwrap_or_default().to_lowercase().as_str() {
+                    "escape" => Quoting::Escape,
+                    "weak" => Quoting::Weak,
+                    _ => Quoting::Strong,
+                }),
+            },
+        }
+    }
+}
+
+impl From<&str> for CommandString {
+    fn from(value: &str) -> Self {
+        CommandString {
+            value: value.to_owned(),
+            quoting: None,
+        }
     }
 }
 
 // Command options
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Deserialize, Debug, Default, Clone)]
 struct CommandOptions {
     // current working directory
     cwd: Option<String>,
@@ -45,31 +103,131 @@ struct CommandOptions {
 }
 
 // --- Platform-specific configuration ---
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Deserialize, Debug, Default, Clone)]
 struct PlatformConfig {
-    command: Option<String>,
-    args: Option<Vec<String>>,
+    command: Option<CommandString>,
+    args: Option<Vec<CommandString>>,
     options: Option<CommandOptions>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged, expecting = "expected `dependsOn` to be a task label, a task identifier, or an array of them")]
+enum DependsOn {
+    Many(Vec<Dependency>),
+    One(Dependency),
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(untagged)]
+enum Dependency {
+    Label(String),
+    /// task detected by VS Code, such as `{"type": "npm", "script": "build"}`
+    Identifier {
+        #[serde(rename = "type")]
+        task_type: String,
+        script: Option<String>,
+        path: Option<String>,
+    },
+}
+
+impl std::fmt::Display for Dependency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Dependency::Label(label) => f.write_str(label),
+            Dependency::Identifier { task_type, script: Some(script), path } => {
+                f.write_str(&detected_label(task_type, script, path.as_deref()))
+            }
+            Dependency::Identifier { task_type, .. } => write!(f, "type: {}", task_type),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(rename_all = "camelCase")]
 struct VSTask {
-    pub label: Option<String>,
+    label: Option<String>,
+    /// `process` by default
     #[serde(rename = "type")]
-    pub task_type: String,
-    pub command: Option<String>,
+    task_type: Option<String>,
+    command: Option<CommandString>,
     options: Option<CommandOptions>,
-    args: Option<Vec<String>>,
+    args: Option<Vec<CommandString>>,
+    // script of `npm` task, and directory of its package.json
+    script: Option<String>,
+    path: Option<String>,
+    depends_on: Option<DependsOn>,
+    depends_order: Option<String>,
+    is_background: Option<bool>,
     // Platform-specific configurations
     windows: Option<PlatformConfig>,
     linux: Option<PlatformConfig>,
     osx: Option<PlatformConfig>,
 }
 
+/// Label given by VS Code to a detected task, such as `npm: build` or `npm: build - web`
+fn detected_label(task_type: &str, script: &str, path: Option<&str>) -> String {
+    match normalize_path(path) {
+        Some(path) => format!("{}: {} - {}", task_type, script, path),
+        None => format!("{}: {}", task_type, script),
+    }
+}
+
+fn normalize_path(path: Option<&str>) -> Option<&str> {
+    path.map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty())
+}
+
 impl VSTask {
+    fn npm(script: &str, path: Option<&str>) -> Self {
+        VSTask {
+            task_type: Some("npm".to_owned()),
+            script: Some(script.to_owned()),
+            path: path.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn npm_script(&self) -> Option<&str> {
+        self.script.as_deref().filter(|_| self.task_type.as_deref() == Some("npm"))
+    }
+
+    /// Only labels of npm tasks can be omitted.
+    fn label(&self) -> Option<String> {
+        self.label
+            .clone()
+            .or_else(|| Some(detected_label("npm", self.npm_script()?, self.path.as_deref())))
+    }
+
+    fn is_shell(&self) -> bool {
+        self.task_type.as_deref() == Some("shell")
+    }
+
+    fn dependencies(&self) -> &[Dependency] {
+        match &self.depends_on {
+            Some(DependsOn::Many(dependencies)) => dependencies,
+            Some(DependsOn::One(dependency)) => std::slice::from_ref(dependency),
+            None => &[],
+        }
+    }
+
+    /// Whether a task without command only runs its dependencies. Tasks of other types, such as `gulp`,
+    /// have their own work to do, which is not supported by tk.
+    fn is_compound(&self) -> bool {
+        matches!(self.task_type.as_deref(), None | Some("shell" | "process")) && !self.dependencies().is_empty()
+    }
+
+    /// Dependencies are executed in parallel by default.
+    fn is_sequential(&self) -> bool {
+        self.depends_order.as_deref() == Some("sequence")
+    }
+
     /// Configuration for the current platform, merged like VS Code: platform-specific `command`, `args`
     /// and `cwd` replace those of the task, and `env` is merged by variable name.
     fn effective_config(&self) -> PlatformConfig {
+        if let Some(script) = self.npm_script() {
+            // the package manager is the one of the workspace, even if the script is in another directory
+            let package_manager = get_npm_command(&parse_package_json().unwrap_or_default());
+            return self.npm_config(script, package_manager);
+        }
         let mut config = PlatformConfig {
             command: self.command.clone(),
             args: self.args.clone(),
@@ -101,6 +259,20 @@ impl VSTask {
         }
         config
     }
+
+    /// `npm run <script>` in the directory of package.json. `install` is the command of npm, not a script.
+    fn npm_config(&self, script: &str, package_manager: &str) -> PlatformConfig {
+        let args = if script == "install" { vec!["install"] } else { vec!["run", script] };
+        let mut options = self.options.clone().unwrap_or_default();
+        if options.cwd.is_none() {
+            options.cwd = self.path.clone();
+        }
+        PlatformConfig {
+            command: Some(package_manager.into()),
+            args: Some(args.into_iter().map(CommandString::from).collect()),
+            options: Some(options),
+        }
+    }
 }
 
 /// Build the command line of a shell task like VS Code: `command` without `args` is a whole command line,
@@ -108,15 +280,34 @@ impl VSTask {
 /// such as `$HOME` or `*.js`, is still interpreted by shell.
 /// `original_command` is the command before variables are resolved: a single program, whose path has spaces
 /// only after resolving, is quoted too.
-fn build_shell_command_line(command: &str, original_command: &str, args: &[String]) -> String {
-    if args.is_empty() && (command == original_command || needs_quotes(original_command)) {
-        return command.to_owned();
+fn build_shell_command_line(command: &CommandString, original_command: &str, args: &[CommandString]) -> String {
+    if args.is_empty()
+        && command.quoting.is_none()
+        && (command.value == original_command || needs_quotes(original_command))
+    {
+        return command.value.clone();
     }
     std::iter::once(command)
-        .chain(args.iter().map(String::as_str))
-        .map(quote_if_necessary)
+        .chain(args)
+        .map(quote_command_string)
         .collect::<Vec<String>>()
         .join(" ")
+}
+
+fn quote_command_string(command_string: &CommandString) -> String {
+    let value = &command_string.value;
+    match command_string.quoting {
+        None => quote_if_necessary(value),
+        // cmd.exe only supports double quotes
+        Some(Quoting::Strong) if cfg!(target_os = "windows") => format!("\"{}\"", value),
+        Some(_) if cfg!(target_os = "windows") => value.clone(),
+        Some(Quoting::Strong) => format!("'{}'", value),
+        Some(Quoting::Weak) => format!("\"{}\"", value),
+        Some(Quoting::Escape) => value
+            .replace(' ', "\\ ")
+            .replace('"', "\\\"")
+            .replace('\'', "\\'"),
+    }
 }
 
 fn quote_if_necessary(value: &str) -> String {
@@ -240,41 +431,407 @@ pub fn is_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    Ok(parse_run_json()?
-        .tasks
-        .map(|tasks| {
-            tasks
-                .into_iter()
-                // skip tasks without label or command, such as compound tasks with dependsOn
-                .filter_map(|task| {
-                    let label = task.label.as_ref()?;
-                    let config = task.effective_config();
-                    let command = config.command?;
-                    let args = config.args.unwrap_or_default();
-                    if task.task_type == "shell" {
-                        let command_line = build_shell_command_line(&command, &command, &args);
-                        Some(task!(label, "vscode", "shell", command_line))
-                    } else {
-                        let command_line = std::iter::once(command)
-                            .chain(args.iter().map(|arg| quote_if_necessary(arg)))
-                            .collect::<Vec<String>>()
-                            .join(" ");
-                        Some(task!(label, "vscode", command_line))
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_else(|| vec![]))
+    Ok(parse_tasks_json()?.iter().filter_map(to_listed_task).collect())
 }
 
-fn parse_run_json() -> Result<TasksJson, Report<KeeperError>> {
+/// Tasks without label or command are skipped, except compound tasks.
+fn to_listed_task(task: &VSTask) -> Option<Task> {
+    let label = task.label()?;
+    let config = task.effective_config();
+    let Some(command) = config.command else {
+        let names: Vec<String> = task.dependencies().iter().map(Dependency::to_string).collect();
+        return task
+            .is_compound()
+            .then(|| task!(label, "vscode", format!("dependsOn: {}", names.join(", "))));
+    };
+    let args = config.args.unwrap_or_default();
+    if task.is_shell() {
+        let command_line = build_shell_command_line(&command, &command.value, &args);
+        Some(task!(label, "vscode", "shell", command_line))
+    } else {
+        let command_line = std::iter::once(command.value)
+            .chain(args.iter().map(|arg| quote_if_necessary(&arg.value)))
+            .collect::<Vec<String>>()
+            .join(" ");
+        Some(task!(label, "vscode", command_line))
+    }
+}
+
+fn parse_tasks_json() -> Result<Vec<VSTask>, Report<KeeperError>> {
     let data = std::env::current_dir()
         .map(|dir| dir.join(".vscode").join("tasks.json"))
         .map(|path| std::fs::read_to_string(path).unwrap_or("{}".to_owned()))
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
-    let json_value = parse_to_serde_value::<serde_json::Value>(&data, &Default::default())
+    let (tasks, errors) = parse_tasks(&data)?;
+    if !errors.is_empty() {
+        // the file is parsed again to run a task
+        static WARNING: Once = Once::new();
+        WARNING.call_once(|| {
+            for error in errors {
+                eprintln!("{} {}", "[tk] Warning:".bold().yellow(), error);
+            }
+        });
+    }
+    Ok(tasks)
+}
+
+/// Parse all tasks, and return errors of the invalid ones.
+fn parse_tasks(data: &str) -> Result<(Vec<VSTask>, Vec<String>), Report<KeeperError>> {
+    let json_value = parse_to_serde_value::<serde_json::Value>(data, &Default::default())
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
-    serde_json::from_value::<TasksJson>(json_value).change_context(KeeperError::InvalidVsCodeTasksJson)
+    let tasks_json = serde_json::from_value::<TasksJson>(json_value)
+        .change_context(KeeperError::InvalidVsCodeTasksJson)?;
+    let mut tasks = vec![];
+    let mut errors = vec![];
+    for (index, value) in tasks_json.tasks.unwrap_or_default().into_iter().enumerate() {
+        let name = match value["label"].as_str() {
+            Some(label) => format!("'{}'", label),
+            None => format!("#{}", index + 1),
+        };
+        match serde_json::from_value::<VSTask>(value) {
+            Ok(task) => tasks.push(task),
+            Err(e) => errors.push(format!("task {} of .vscode/tasks.json is ignored: {}", name, e)),
+        }
+    }
+    Ok((tasks, errors))
+}
+
+fn find_task<'a>(tasks: &'a [VSTask], label: &str) -> Option<&'a VSTask> {
+    tasks.iter().find(|task| task.label().as_deref() == Some(label))
+}
+
+/// Find a dependency in tasks.json, or in npm scripts, which are detected by VS Code automatically.
+fn find_dependency(
+    tasks: &[VSTask],
+    dependency: &Dependency,
+    has_npm_script: &dyn Fn(&str, Option<&str>) -> bool,
+) -> Option<VSTask> {
+    match dependency {
+        Dependency::Label(label) => {
+            if let Some(task) = find_task(tasks, label) {
+                return Some(task.clone());
+            }
+            let name = label.strip_prefix("npm: ")?;
+            if has_npm_script(name, None) {
+                return Some(VSTask::npm(name, None));
+            }
+            let (script, path) = name.rsplit_once(" - ")?;
+            has_npm_script(script, Some(path)).then(|| VSTask::npm(script, Some(path)))
+        }
+        Dependency::Identifier { task_type, script, path } => {
+            let script = script.as_deref().filter(|_| task_type == "npm")?;
+            let path = normalize_path(path.as_deref());
+            tasks
+                .iter()
+                .find(|task| task.npm_script() == Some(script) && normalize_path(task.path.as_deref()) == path)
+                .cloned()
+                .or_else(|| has_npm_script(script, path).then(|| VSTask::npm(script, path)))
+        }
+    }
+}
+
+/// Whether package.json in the directory has the script. `install` is always available.
+fn has_npm_script(script: &str, path: Option<&str>) -> bool {
+    std::fs::read_to_string(Path::new(path.unwrap_or(".")).join("package.json"))
+        .ok()
+        .and_then(|content| serde_json::from_str::<PackageJson>(&content).ok())
+        .is_some_and(|package_json| {
+            script == "install" || package_json.scripts.is_some_and(|scripts| scripts.contains_key(script))
+        })
+}
+
+/// Command of a task, whose variables are resolved
+#[derive(Debug)]
+struct TaskCommand {
+    program: Program,
+    working_dir: String,
+    env_vars: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug)]
+enum Program {
+    Shell(String),
+    Process(Vec<String>),
+}
+
+impl TaskCommand {
+    /// `None` if the task only runs its dependencies.
+    fn resolve(task: &VSTask, label: &str, workspace_folder: &str) -> Result<Option<Self>, Report<KeeperError>> {
+        let config = task.effective_config();
+        let Some(command) = config.command else {
+            if task.is_compound() {
+                return Ok(None);
+            }
+            return Err(failed_to_run(format!(
+                "no command for vscode task '{}' of type '{}'",
+                label,
+                task.task_type.as_deref().unwrap_or("process")
+            )));
+        };
+        let resolve = |value: &str| resolve_variables(value, workspace_folder);
+        let resolve_string = |command_string: &CommandString| {
+            Ok(CommandString {
+                value: resolve(&command_string.value)?,
+                quoting: command_string.quoting,
+            })
+        };
+        let args = config
+            .args
+            .unwrap_or_default()
+            .iter()
+            .map(resolve_string)
+            .collect::<Result<Vec<CommandString>, Report<KeeperError>>>()?;
+        let options = config.options.unwrap_or_default();
+        // relative `cwd` is based on the workspace folder
+        let working_dir = match &options.cwd {
+            Some(cwd) => Path::new(workspace_folder)
+                .join(resolve(cwd)?)
+                .to_string_lossy()
+                .to_string(),
+            None => workspace_folder.to_owned(),
+        };
+        let env_vars = options
+            .env
+            .map(|vars| {
+                vars.into_iter()
+                    .map(|(name, value)| Ok((name, resolve(&value)?)))
+                    .collect::<Result<HashMap<String, String>, Report<KeeperError>>>()
+            })
+            .transpose()?;
+        let program = if task.is_shell() {
+            Program::Shell(build_shell_command_line(&resolve_string(&command)?, &command.value, &args))
+        } else {
+            // variables are resolved after splitting, because their values may contain spaces
+            let mut command_and_args = if command.quoting.is_some() {
+                vec![command.value]
+            } else {
+                split_command_line(&command.value)
+                    .filter(|parts| !parts.is_empty())
+                    .ok_or_else(|| failed_to_run(format!("invalid command line: '{}'", command.value)))?
+            }
+            .iter()
+            .map(|part| resolve(part))
+            .collect::<Result<Vec<String>, _>>()?;
+            command_and_args.extend(args.into_iter().map(|arg| arg.value));
+            Program::Process(command_and_args)
+        };
+        Ok(Some(TaskCommand {
+            program,
+            working_dir,
+            env_vars,
+        }))
+    }
+
+    fn run(&self, label: &str, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
+        // checked right before running, because the directory may be created by a dependency
+        if !Path::new(&self.working_dir).is_dir() {
+            return Err(failed_to_run(format!(
+                "working directory '{}' of vscode task '{}' does not exist",
+                self.working_dir, label
+            )));
+        }
+        let working_dir = Some(self.working_dir.clone());
+        match &self.program {
+            Program::Shell(command_line) => {
+                run_command_by_shell(command_line, &working_dir, &self.env_vars, verbose)
+            }
+            Program::Process(command_and_args) => {
+                let args: Vec<&str> = command_and_args[1..].iter().map(AsRef::as_ref).collect();
+                run_command_with_env_vars(&command_and_args[0], &args, &working_dir, &self.env_vars, verbose)
+            }
+        }
+    }
+}
+
+fn failed_to_run(message: String) -> Report<KeeperError> {
+    KeeperError::FailedToRunTasks(message).into_report()
+}
+
+#[derive(Debug)]
+struct PlannedTask {
+    label: String,
+    /// `None` if the task only runs its dependencies
+    command: Option<TaskCommand>,
+    /// indexes of the plan
+    dependencies: Vec<usize>,
+    sequential: bool,
+    /// background task, or compound task with a background task
+    background: bool,
+    /// result of the task, which is executed only once even if several tasks depend on it
+    succeeded: OnceLock<bool>,
+}
+
+/// Tasks to run, dependencies first. All of them are checked before anything is executed.
+#[derive(Default, Debug)]
+struct Plan {
+    tasks: Vec<PlannedTask>,
+    warnings: Vec<String>,
+}
+
+impl Plan {
+    fn new(
+        tasks: &[VSTask],
+        task: &VSTask,
+        workspace_folder: &str,
+        has_npm_script: &dyn Fn(&str, Option<&str>) -> bool,
+    ) -> Result<Self, Report<KeeperError>> {
+        let mut plan = Plan::default();
+        plan.add(tasks, task, workspace_folder, has_npm_script, &mut vec![])?;
+        Ok(plan)
+    }
+
+    /// Add the task after its dependencies, and return its index.
+    /// `ancestors` holds the labels of the tasks which depend on it, outermost first, to detect a cycle.
+    fn add(
+        &mut self,
+        tasks: &[VSTask],
+        task: &VSTask,
+        workspace_folder: &str,
+        has_npm_script: &dyn Fn(&str, Option<&str>) -> bool,
+        ancestors: &mut Vec<String>,
+    ) -> Result<usize, Report<KeeperError>> {
+        let label = task.label().unwrap_or_default();
+        if let Some(index) = self.tasks.iter().position(|planned| planned.label == label) {
+            return Ok(index);
+        }
+        if ancestors.contains(&label) {
+            return Err(failed_to_run(format!(
+                "circular dependsOn of vscode tasks: {} -> {}",
+                ancestors.join(" -> "),
+                label
+            )));
+        }
+        ancestors.push(label.clone());
+        let mut dependencies = vec![];
+        for dependency in task.dependencies() {
+            let dependency_task = find_dependency(tasks, dependency, has_npm_script).ok_or_else(|| {
+                failed_to_run(format!("dependency '{}' of vscode task '{}' is not found", dependency, label))
+            })?;
+            dependencies.push(self.add(tasks, &dependency_task, workspace_folder, has_npm_script, ancestors)?);
+        }
+        ancestors.pop();
+        let command = TaskCommand::resolve(task, &label, workspace_folder)?;
+        let sequential = task.is_sequential();
+        // VS Code continues once the problem matcher finds that the background task is ready
+        let awaited = match dependencies.split_last() {
+            Some(_) if command.is_none() && !sequential => &[],
+            Some((_, others)) if command.is_none() => others,
+            _ => &dependencies[..],
+        };
+        for index in awaited.iter().filter(|index| self.tasks[**index].background) {
+            self.warnings.push(format!(
+                "'{}' is a background task, and '{}' continues only after it exits",
+                self.tasks[*index].label, label
+            ));
+        }
+        let background = task.is_background.unwrap_or(false)
+            || command.is_none() && dependencies.iter().any(|index| self.tasks[*index].background);
+        self.tasks.push(PlannedTask {
+            label,
+            command,
+            dependencies,
+            sequential,
+            background,
+            succeeded: OnceLock::new(),
+        });
+        Ok(self.tasks.len() - 1)
+    }
+}
+
+/// Execution of a plan, whose last task is the one to run
+struct Execution<'a> {
+    plan: &'a Plan,
+    verbose: bool,
+    outputs: Mutex<Vec<CommandOutput>>,
+    first_failure: Mutex<Option<Result<ExitStatus, Report<KeeperError>>>>,
+}
+
+impl<'a> Execution<'a> {
+    fn new(plan: &'a Plan, verbose: bool) -> Self {
+        Execution {
+            plan,
+            verbose,
+            outputs: Mutex::default(),
+            first_failure: Mutex::default(),
+        }
+    }
+
+    /// Outputs of all tasks, with the exit status of the first failed one.
+    fn run(self) -> Result<CommandOutput, Report<KeeperError>> {
+        self.run_task(self.plan.tasks.len() - 1);
+        let status = self.first_failure.into_inner().unwrap().transpose()?.unwrap_or_default();
+        let outputs = self.outputs.into_inner().unwrap();
+        let join = |parts: Vec<&str>| (!parts.is_empty()).then(|| parts.concat());
+        Ok(CommandOutput {
+            status,
+            stdout: join(outputs.iter().filter_map(|output| output.stdout.as_deref()).collect()),
+            stderr: join(outputs.iter().filter_map(|output| output.stderr.as_deref()).collect()),
+        })
+    }
+
+    /// Run the task after its dependencies, and return whether all of them succeed.
+    /// If the task is being executed by another thread, wait for its result.
+    fn run_task(&self, index: usize) -> bool {
+        let task = &self.plan.tasks[index];
+        *task
+            .succeeded
+            .get_or_init(|| self.run_dependencies(task) && self.run_command(task, index))
+    }
+
+    fn run_dependencies(&self, task: &PlannedTask) -> bool {
+        if task.sequential || task.dependencies.len() < 2 {
+            // stop on first failure
+            return task.dependencies.iter().all(|index| self.run_task(*index));
+        }
+        // Each process ignores SIGPIPE while it's running, and restores the previous action afterwards.
+        // Processes don't finish in the reverse order here, so it's restored after all of them.
+        let _sigpipe = SigpipeIgnoredGuard::new();
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = task
+                .dependencies
+                .iter()
+                .map(|index| scope.spawn(|| self.run_task(*index)))
+                .collect();
+            let results: Vec<bool> = threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap_or(false))
+                .collect();
+            results.into_iter().all(|succeeded| succeeded)
+        })
+    }
+
+    fn run_command(&self, task: &PlannedTask, index: usize) -> bool {
+        let Some(command) = &task.command else {
+            return true;
+        };
+        // the task itself is displayed by the caller
+        let is_dependency = index + 1 < self.plan.tasks.len();
+        if is_dependency {
+            let message = format!("[tk] execute {} from vscode", task.label);
+            print_line(&message.bold().blue().to_string());
+        }
+        let (failure, message) = match command.run(&task.label, self.verbose) {
+            Ok(output) => {
+                let status = output.status;
+                self.outputs.lock().unwrap().push(output);
+                if status.success() {
+                    return true;
+                }
+                (Ok(status), format!("with exit code {}", exit_code(&status)))
+            }
+            Err(e) => {
+                let message = format!("to run: {}", e);
+                (Err(e), message)
+            }
+        };
+        if is_dependency {
+            // displayed immediately, because other dependencies may be still running
+            let message = format!("[tk] dependency {} failed {}", task.label, message);
+            let _ = writeln!(std::io::stderr(), "{}", message.bold().red());
+        }
+        self.first_failure.lock().unwrap().get_or_insert(failure);
+        false
+    }
 }
 
 pub fn run_task(
@@ -283,85 +840,55 @@ pub fn run_task(
     _global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let tasks_json = parse_run_json()?;
-    let task = tasks_json
-        .find_task(task_name)
-        .ok_or_else(|| KeeperError::TaskNotFound(task_name.to_string()))?;
-    let config = task.effective_config();
-    let command = config.command.ok_or_else(|| {
-        KeeperError::FailedToRunTasks(format!("no command for vscode task: {}", task_name))
-            .into_report()
-    })?;
+    let tasks = parse_tasks_json()?;
+    let task = find_task(&tasks, task_name).ok_or_else(|| KeeperError::TaskNotFound(task_name.to_string()))?;
     let workspace_folder = env::current_dir()
         .map(|dir| dir.to_string_lossy().to_string())
         .change_context(KeeperError::FailedToRunTasks(task_name.to_string()))?;
-    let resolve = |value: &str| resolve_variables(value, &workspace_folder);
-    let args = config
-        .args
-        .unwrap_or_default()
-        .iter()
-        .map(|arg| resolve(arg))
-        .collect::<Result<Vec<String>, _>>()?;
-    let options = config.options.unwrap_or_default();
-    // relative `cwd` is based on the workspace folder
-    let working_dir = match &options.cwd {
-        Some(cwd) => Path::new(&workspace_folder)
-            .join(resolve(cwd)?)
-            .to_string_lossy()
-            .to_string(),
-        None => workspace_folder.clone(),
-    };
-    if !Path::new(&working_dir).is_dir() {
-        return Err(KeeperError::FailedToRunTasks(format!(
-            "working directory '{}' of vscode task '{}' does not exist",
-            working_dir, task_name
-        ))
-        .into_report());
+    let plan = Plan::new(&tasks, task, &workspace_folder, &has_npm_script)?;
+    for warning in &plan.warnings {
+        eprintln!("{} {}", "[tk] Warning:".bold().yellow(), warning);
     }
-    let working_dir = Some(working_dir);
-    let env_vars = options
-        .env
-        .map(|vars| {
-            vars.into_iter()
-                .map(|(name, value)| Ok((name, resolve(&value)?)))
-                .collect::<Result<HashMap<String, String>, Report<KeeperError>>>()
-        })
-        .transpose()?;
-    if task.task_type == "shell" {
-        let command_line = build_shell_command_line(&resolve(&command)?, &command, &args);
-        run_command_by_shell(&command_line, &working_dir, &env_vars, verbose)
-    } else {
-        // variables are resolved after splitting, because their values may contain spaces
-        let command_and_args = split_command_line(&command)
-            .filter(|parts| !parts.is_empty())
-            .ok_or_else(|| {
-                KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", command))
-                    .into_report()
-            })?
-            .iter()
-            .map(|part| resolve(part))
-            .collect::<Result<Vec<String>, _>>()?;
-        let command_args: Vec<&str> = command_and_args[1..]
-            .iter()
-            .chain(&args)
-            .map(AsRef::as_ref)
-            .collect();
-        run_command_with_env_vars(
-            &command_and_args[0],
-            &command_args,
-            &working_dir,
-            &env_vars,
-            verbose,
-        )
-    }
+    Execution::new(&plan, verbose).run()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
+    fn strings(values: &[&str]) -> Vec<CommandString> {
+        values.iter().map(|value| CommandString::from(*value)).collect()
+    }
+
+    fn quoted(value: &str, quoting: Quoting) -> CommandString {
+        CommandString {
+            value: value.to_owned(),
+            quoting: Some(quoting),
+        }
+    }
+
+    fn parse(tasks: serde_json::Value) -> Vec<VSTask> {
+        let (tasks, errors) = parse_tasks(&serde_json::json!({"version": "2.0.0", "tasks": tasks}).to_string()).unwrap();
+        assert!(errors.is_empty(), "{:?}", errors);
+        tasks
+    }
+
+    /// package.json has script `lint`, and web/package.json has script `build`
+    fn has_script(script: &str, path: Option<&str>) -> bool {
+        matches!((script, path), ("lint", None) | ("build", Some("web")))
+    }
+
+    fn plan(tasks: &[VSTask], label: &str) -> Result<Plan, String> {
+        Plan::new(tasks, find_task(tasks, label).unwrap(), "/work", &has_script).map_err(|e| e.to_string())
+    }
+
+    /// Labels in the plan with those of their dependencies
+    fn planned_labels(plan: &Plan) -> Vec<(&str, Vec<&str>)> {
+        let label = |index: &usize| plan.tasks[*index].label.as_str();
+        plan.tasks
+            .iter()
+            .map(|task| (task.label.as_str(), task.dependencies.iter().map(label).collect()))
+            .collect()
     }
 
     #[test]
@@ -383,7 +910,7 @@ mod tests {
         }))
         .unwrap();
         let config = task.effective_config();
-        assert_eq!(config.command.as_deref(), Some("npm.cmd"));
+        assert_eq!(config.command, Some("npm.cmd".into()));
         // args are replaced rather than appended
         assert_eq!(config.args, Some(strings(&["test"])));
         let options = config.options.unwrap();
@@ -402,7 +929,7 @@ mod tests {
         }))
         .unwrap();
         let config = task.effective_config();
-        assert_eq!(config.command.as_deref(), Some("npm"));
+        assert_eq!(config.command, Some("npm".into()));
         assert_eq!(config.args, Some(strings(&["run", "build"])));
         assert!(config.options.is_none());
     }
@@ -411,7 +938,7 @@ mod tests {
     #[test]
     fn test_build_shell_command_line() {
         let build = |command: &str, args: &[&str]| {
-            build_shell_command_line(command, command, &strings(args))
+            build_shell_command_line(&command.into(), command, &strings(args))
         };
         // whole command line
         assert_eq!(build("echo a | wc -l", &[]), "echo a | wc -l");
@@ -423,9 +950,199 @@ mod tests {
             "echo 'a b' $HOME *.js 'c d' --x=\"e f\" g\\ h"
         );
         // spaces from resolved variables
-        let resolved = |command: &str, original: &str| build_shell_command_line(command, original, &[]);
+        let resolved = |command: &str, original: &str| build_shell_command_line(&command.into(), original, &[]);
         assert_eq!(resolved("/my dir/run.sh", "${workspaceFolder}/run.sh"), "'/my dir/run.sh'");
         assert_eq!(resolved("ls /dir | wc", "ls ${workspaceFolder} | wc"), "ls /dir | wc");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn test_build_shell_command_line_with_quoting() {
+        let args = [
+            quoted("$HOME", Quoting::Strong),
+            quoted("$HOME x", Quoting::Weak),
+            quoted("it's \"a b\"", Quoting::Escape),
+        ];
+        assert_eq!(
+            build_shell_command_line(&"echo".into(), "echo", &args),
+            r#"echo '$HOME' "$HOME x" it\'s\ \"a\ b\""#
+        );
+        // a quoted command is a single program
+        let command = quoted("my app", Quoting::Strong);
+        assert_eq!(build_shell_command_line(&command, "my app", &[]), "'my app'");
+    }
+
+    #[test]
+    fn test_parse_command_strings() {
+        let tasks = parse(serde_json::json!([{
+            "label": "a",
+            "command": ["npm", "run"],
+            "args": [
+                "x",
+                {"value": "a b", "quoting": "weak"},
+                {"value": ["c", "d"], "quoting": "escape"},
+                {"value": "e"}
+            ]
+        }]));
+        assert_eq!(tasks[0].command, Some("npm run".into()));
+        assert_eq!(
+            tasks[0].args,
+            Some(vec![
+                "x".into(),
+                quoted("a b", Quoting::Weak),
+                quoted("c d", Quoting::Escape),
+                quoted("e", Quoting::Strong),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_invalid_task_does_not_affect_others() {
+        let json = r#"{
+            // `version` is optional
+            "tasks": [
+                {"label": "a", "command": "echo"},
+                {"label": "b", "command": "echo", "args": [1]},
+                {"command": 1},
+            ]
+        }"#;
+        let (tasks, errors) = parse_tasks(json).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].contains("'b'") && errors[0].contains("expected a string"), "{}", errors[0]);
+        assert!(errors[1].contains("#3"), "{}", errors[1]);
+    }
+
+    #[test]
+    fn test_npm_tasks() {
+        let tasks = parse(serde_json::json!([
+            {"type": "npm", "script": "build"},
+            {"type": "npm", "script": "build", "path": "web/", "options": {"env": {"A": "1"}}},
+            {"type": "npm", "script": "install", "label": "setup", "path": "web", "options": {"cwd": "api"}}
+        ]));
+        let labels: Vec<String> = tasks.iter().filter_map(VSTask::label).collect();
+        assert_eq!(labels, ["npm: build", "npm: build - web", "setup"]);
+        let configs: Vec<PlatformConfig> = tasks
+            .iter()
+            .map(|task| task.npm_config(task.npm_script().unwrap(), "pnpm"))
+            .collect();
+        assert_eq!(configs[0].command, Some("pnpm".into()));
+        assert_eq!(configs[0].args, Some(strings(&["run", "build"])));
+        assert_eq!(configs[2].args, Some(strings(&["install"])));
+        let cwds: Vec<Option<&str>> = configs
+            .iter()
+            .map(|config| config.options.as_ref().unwrap().cwd.as_deref())
+            .collect();
+        assert_eq!(cwds, [None, Some("web/"), Some("api")]);
+        assert_eq!(configs[1].options.as_ref().unwrap().env.as_ref().unwrap()["A"], "1");
+    }
+
+    #[test]
+    fn test_listed_tasks() {
+        let tasks = parse(serde_json::json!([
+            {"label": "all", "dependsOn": ["a", {"type": "npm", "script": "build", "path": "web"}]},
+            {"label": "one", "type": "shell", "dependsOn": "a"},
+            {"label": "a", "type": "shell", "command": "echo", "args": [{"value": "x y", "quoting": "weak"}]},
+            {"label": "default type", "command": "echo hi"},
+            // nothing to run, or not supported
+            {"label": "empty"},
+            {"label": "gulp", "type": "gulp", "task": "build", "dependsOn": ["a"]},
+            {"command": "echo no label"}
+        ]));
+        let listed: Vec<(String, String)> = tasks
+            .iter()
+            .filter_map(to_listed_task)
+            .map(|task| (task.name, task.description))
+            .collect();
+        let quoted_arg = if cfg!(windows) { "echo x y" } else { "echo \"x y\"" };
+        let expected = [
+            ("all", "dependsOn: a, npm: build - web"),
+            ("one", "dependsOn: a"),
+            ("a", quoted_arg),
+            ("default type", "echo hi"),
+        ];
+        assert_eq!(listed, expected.map(|(name, description)| (name.to_owned(), description.to_owned())));
+    }
+
+    #[test]
+    fn test_plan_dependencies_once() {
+        let tasks = parse(serde_json::json!([
+            {"label": "all", "dependsOn": ["b", "c"], "dependsOrder": "sequence"},
+            {"label": "b", "command": "echo b", "dependsOn": "gen"},
+            {"label": "c", "command": "echo c", "dependsOn": ["gen"]},
+            {"label": "gen", "command": "echo gen"}
+        ]));
+        let plan = plan(&tasks, "all").unwrap();
+        assert_eq!(
+            planned_labels(&plan),
+            [("gen", vec![]), ("b", vec!["gen"]), ("c", vec!["gen"]), ("all", vec!["b", "c"])]
+        );
+        assert!(plan.tasks[3].sequential && !plan.tasks[1].sequential);
+        assert!(plan.tasks[3].command.is_none());
+    }
+
+    #[test]
+    fn test_plan_npm_dependencies() {
+        let tasks = parse(serde_json::json!([
+            {"label": "all", "dependsOn": [
+                "npm: lint",
+                "npm: build - web",
+                {"type": "npm", "script": "build", "path": "web/"},
+                {"type": "npm", "script": "test"}
+            ]},
+            {"label": "unit tests", "type": "npm", "script": "test"}
+        ]));
+        let plan = plan(&tasks, "all").unwrap();
+        // the configured task is used if there is one
+        let names = ["npm: lint", "npm: build - web", "unit tests"];
+        assert_eq!(plan.tasks.iter().map(|task| task.label.as_str()).collect::<Vec<_>>()[..3], names);
+        assert_eq!(plan.tasks[3].dependencies, [0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn test_plan_errors() {
+        let tasks = parse(serde_json::json!([
+            {"label": "a", "command": "echo", "dependsOn": ["b"]},
+            {"label": "b", "command": "echo", "dependsOn": ["c"]},
+            {"label": "c", "command": "echo", "dependsOn": ["b"]},
+            {"label": "self", "command": "echo", "dependsOn": "self"},
+            {"label": "missing", "command": "echo", "dependsOn": ["npm: biuld"]},
+            {"label": "missing gulp", "command": "echo", "dependsOn": {"type": "gulp", "task": "x"}},
+            {"label": "unsupported", "command": "echo", "dependsOn": ["gulp"]},
+            {"label": "gulp", "type": "gulp", "task": "x"},
+            {"label": "variable", "command": "echo", "dependsOn": ["file"]},
+            {"label": "file", "command": "echo ${file}"}
+        ]));
+        for (label, message) in [
+            ("a", "a -> b -> c -> b"),
+            ("self", "self -> self"),
+            ("missing", "dependency 'npm: biuld' of vscode task 'missing' is not found"),
+            ("missing gulp", "dependency 'type: gulp' of vscode task 'missing gulp' is not found"),
+            ("unsupported", "no command for vscode task 'gulp' of type 'gulp'"),
+            ("variable", "${file}"),
+        ] {
+            let error = plan(&tasks, label).unwrap_err();
+            assert!(error.contains(message), "{}: {}", label, error);
+        }
+    }
+
+    #[test]
+    fn test_background_dependency_warnings() {
+        let tasks = parse(serde_json::json!([
+            {"label": "watch", "command": "echo", "isBackground": true},
+            {"label": "a", "command": "echo"},
+            {"label": "parallel", "dependsOn": ["watch", "a"]},
+            {"label": "last", "dependsOn": ["a", "watch"], "dependsOrder": "sequence"},
+            {"label": "first", "dependsOn": ["watch", "a"], "dependsOrder": "sequence"},
+            {"label": "test", "command": "echo", "dependsOn": ["parallel"]},
+            {"label": "after test", "command": "echo", "dependsOn": ["test"]}
+        ]));
+        let warnings = |label: &str| plan(&tasks, label).unwrap().warnings;
+        assert!(warnings("parallel").is_empty());
+        assert!(warnings("last").is_empty());
+        assert_eq!(warnings("first").len(), 1);
+        assert_eq!(warnings("test").len(), 1);
+        assert_eq!(warnings("after test").len(), 1);
     }
 
     #[cfg(windows)]
@@ -433,7 +1150,7 @@ mod tests {
     fn test_build_shell_command_line() {
         let args = strings(&["a b", "\"c d\"", "C:\\dir"]);
         assert_eq!(
-            build_shell_command_line("echo", "echo", &args),
+            build_shell_command_line(&"echo".into(), "echo", &args),
             "echo \"a b\" \"c d\" C:\\dir"
         );
     }

@@ -116,6 +116,12 @@ fn write_tasks(dir: &Path) {
         .map(|(name, code)| format!("```shell {{#{}}}\n{}\n```\n\n", name, code))
         .collect();
     std::fs::write(dir.join("README.md"), text).unwrap();
+    std::fs::create_dir(dir.join(".vscode")).unwrap();
+    let vscode_tasks = r#"{"tasks": [
+        {"label": "vs-build", "type": "shell", "command": "echo out-build", "dependsOn": ["vs-gen"]},
+        {"label": "vs-gen", "type": "shell", "command": "echo out-gen"}
+    ]}"#;
+    std::fs::write(dir.join(".vscode/tasks.json"), vscode_tasks).unwrap();
 }
 
 fn s3_env_vars(endpoint: &str) -> [(&str, &str); 5] {
@@ -126,6 +132,18 @@ fn s3_env_vars(endpoint: &str) -> [(&str, &str); 5] {
         ("S3_SECRET_KEY", "secret"),
         ("S3_REGION", "us-east-1"),
     ]
+}
+
+#[test]
+fn test_s3_object_has_outputs_of_dependencies() {
+    let (address, received) = start_server(handle_s3);
+    let endpoint = format!("http://{}", address);
+    let output = run_tk(&["vs-build"], &s3_env_vars(&endpoint));
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(
+        *received.lock().unwrap(),
+        ["/bucket/id1 0 vs-build\nout-gen\nout-build\n"]
+    );
 }
 
 #[test]

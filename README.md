@@ -73,7 +73,8 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * task.sh: vanilla shell script, `tk --init shell` to create one. Tasks are listed by executing `./task.sh` without arguments,
   which should only print a line such as `commands: start, stop`. The script is not executed if it doesn't contain `commands:`
 * fleet(fleet/run.json): https://www.jetbrains.com/help/fleet/run-configurations.html#reference
-* VS Code Tasks: https://code.visualstudio.com/docs/editor/tasks
+* VS Code Tasks(.vscode/tasks.json): https://code.visualstudio.com/docs/editor/tasks . `shell`, `process` and `npm` tasks are
+  supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`
 * zed Tasks: https://zed.dev/docs/tasks
 * poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet
 * argc: a Bash-based command runner https://github.com/sigoden/argc

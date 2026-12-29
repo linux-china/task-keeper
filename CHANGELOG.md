@@ -6,6 +6,10 @@
 
 - Update to maven wrapper 3.4.0
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
+- VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
+- VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
+- VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
+  longer hides the others
 
 ## 0.35.7 - 2026-11-16
 

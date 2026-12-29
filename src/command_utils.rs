@@ -325,7 +325,7 @@ pub fn run_command_with_env_vars(
 /// Spawn the command with inherited stdio and wait for it, or intercept its output for notification.
 fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
     if verbose {
-        println!("[tk] command line:  {:?}", command);
+        print_line(&format!("[tk] command line:  {:?}", command));
     }
     if is_notification_enabled() {
         return intercept_output(&mut command);
@@ -482,6 +482,12 @@ fn forward_output(mut output: impl Read, mut console: impl Write) -> String {
         output_bytes.extend_from_slice(content);
     }
     String::from_utf8_lossy(&output_bytes).to_string()
+}
+
+/// Print a line to stdout. Unlike `println!`, it never panics if stdout is closed while other processes
+/// are running and SIGPIPE is ignored, see `SigpipeIgnoredGuard`.
+pub fn print_line(line: &str) {
+    let _ = unbuffered_stdout().write_all(format!("{}\n", line).as_bytes());
 }
 
 /// Stdout without the line buffer of std. Content that can't be written stays in that buffer,
