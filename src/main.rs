@@ -42,11 +42,13 @@ fn main() {
     let matches = app.get_matches();
     let verbose = matches.get_flag("verbose");
     let no_dotenv = matches.get_flag("no-dotenv");
+    // runner
+    let task_runner = matches.get_one::<String>("runner");
 
     // summary to list all task names
     if matches.get_flag("summary") {
         let mut task_names: BTreeSet<String> = BTreeSet::new();
-        let all_tasks = list_all_runner_tasks(false);
+        let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), false);
         if let Ok(tasks_hashmap) = all_tasks {
             RUNNERS.iter().for_each(|runner| {
                 if let Some(tasks) = tasks_hashmap.get(*runner) {
@@ -148,8 +150,6 @@ fn main() {
         }
         return;
     }
-    // runner
-    let task_runner = matches.get_one::<String>("runner");
     // list tasks
     if matches.get_flag("list") {
         if matches.get_flag("json") {
@@ -265,7 +265,7 @@ fn reset_path_env() {
 
 fn list_tasks(task_runner: Option<&String>) {
     let mut task_found = false;
-    let all_tasks = list_all_runner_tasks(true);
+    let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), true);
     if let Ok(tasks_hashmap) = all_tasks {
         if !tasks_hashmap.is_empty() {
             task_found = true;
@@ -365,7 +365,7 @@ fn list_tasks(task_runner: Option<&String>) {
 fn list_tasks_json(task_runner: Option<&String>) {
     let mut runners_json: Vec<serde_json::Value> = vec![];
     // errors are not displayed, otherwise stdout would not be valid JSON
-    if let Ok(tasks_hashmap) = list_all_runner_tasks(false) {
+    if let Ok(tasks_hashmap) = list_all_runner_tasks(task_runner.map_or("", String::as_str), false) {
         RUNNERS.iter().for_each(|runner| {
             if task_runner.is_none() || task_runner.unwrap() == *runner {
                 if let Some(tasks) = tasks_hashmap.get(*runner) {

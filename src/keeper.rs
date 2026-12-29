@@ -24,7 +24,7 @@ pub fn run_tasks(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
-    let all_tasks = list_all_runner_tasks(true)?;
+    let all_tasks = list_all_runner_tasks(cli_runner, true)?;
     let targets = find_all_targets(cli_runner, target_task_names, &all_tasks)?;
     for (task_name, target) in targets {
         match target {
@@ -111,11 +111,17 @@ pub fn run_runner_task(
     command_output.ensure_success(task_name)
 }
 
+/// List tasks of all runners, or only those of `cli_runner` if it's not empty.
+///
+/// Other runners are not loaded at all, because some of them execute a command to list tasks,
+/// such as `cargo xtask --help`. Nothing is loaded if `cli_runner` is a package manager only.
 pub fn list_all_runner_tasks(
+    cli_runner: &str,
     error_display: bool,
 ) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
+    let selected = |runner: &str| cli_runner.is_empty() || cli_runner == runner;
     let mut all_tasks = HashMap::new();
-    if runners::ant::is_available() {
+    if selected("ant") && runners::ant::is_available() {
         if runners::ant::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "ant", runners::ant::list_tasks(), error_display);
         } else {
@@ -129,25 +135,25 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::fleet::is_available() {
+    if selected("fleet") && runners::fleet::is_available() {
         insert_runner_tasks(&mut all_tasks, "fleet", runners::fleet::list_tasks(), error_display);
     }
-    if runners::vstasks::is_available() {
+    if selected("vscode") && runners::vstasks::is_available() {
         insert_runner_tasks(&mut all_tasks, "vscode", runners::vstasks::list_tasks(), error_display);
     }
-    if runners::zed::is_available() {
+    if selected("zed") && runners::zed::is_available() {
         insert_runner_tasks(&mut all_tasks, "zed", runners::zed::list_tasks(), error_display);
     }
-    if runners::procfile::is_available() {
+    if selected("procfile") && runners::procfile::is_available() {
         insert_runner_tasks(&mut all_tasks, "procfile", runners::procfile::list_tasks(), error_display);
     }
-    if runners::markdown::is_available() {
+    if selected("markdown") && runners::markdown::is_available() {
         insert_runner_tasks(&mut all_tasks, "markdown", runners::markdown::list_tasks(), error_display);
     }
-    if runners::taskshell::is_available() {
+    if selected("shell") && runners::taskshell::is_available() {
         insert_runner_tasks(&mut all_tasks, "shell", runners::taskshell::list_tasks(), error_display);
     }
-    if runners::justfile::is_available() {
+    if selected("just") && runners::justfile::is_available() {
         if runners::justfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "just", runners::justfile::list_tasks(), error_display);
         } else {
@@ -161,7 +167,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::packagejson::is_available() {
+    if selected("npm") && runners::packagejson::is_available() {
         if runners::packagejson::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "npm", runners::packagejson::list_tasks(), error_display);
         } else {
@@ -175,7 +181,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::denojson::is_available() {
+    if selected("deno") && runners::denojson::is_available() {
         if runners::denojson::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "deno", runners::denojson::list_tasks(), error_display);
         } else {
@@ -189,7 +195,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::makefile::is_available() {
+    if selected("make") && runners::makefile::is_available() {
         if runners::makefile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "make", runners::makefile::list_tasks(), error_display);
         } else {
@@ -198,7 +204,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::rakefile::is_available() {
+    if selected("rake") && runners::rakefile::is_available() {
         if runners::rakefile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "rake", runners::rakefile::list_tasks(), error_display);
         } else {
@@ -212,7 +218,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::jakefile::is_available() {
+    if selected("jake") && runners::jakefile::is_available() {
         if runners::jakefile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "jake", runners::jakefile::list_tasks(), error_display);
         } else {
@@ -226,7 +232,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::gulpfile::is_available() {
+    if selected("gulp") && runners::gulpfile::is_available() {
         if runners::gulpfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "gulp", runners::gulpfile::list_tasks(), error_display);
         } else {
@@ -240,7 +246,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::gruntfile::is_available() {
+    if selected("grunt") && runners::gruntfile::is_available() {
         if runners::gruntfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "grunt", runners::gruntfile::list_tasks(), error_display);
         } else {
@@ -254,7 +260,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::taskfileyml::is_available() {
+    if selected("task") && runners::taskfileyml::is_available() {
         if runners::taskfileyml::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "task", runners::taskfileyml::list_tasks(), error_display);
         } else {
@@ -268,7 +274,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::makefiletoml::is_available() {
+    if selected("cargo-make") && runners::makefiletoml::is_available() {
         if runners::makefiletoml::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "cargo-make", runners::makefiletoml::list_tasks(), error_display);
         } else {
@@ -277,7 +283,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::bun_shell::is_available() {
+    if selected("bun-shell") && runners::bun_shell::is_available() {
         if runners::bun_shell::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "bun-shell", runners::bun_shell::list_tasks(), error_display);
         } else {
@@ -286,7 +292,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::taskspy::is_available() {
+    if selected("invoke") && runners::taskspy::is_available() {
         if runners::taskspy::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "invoke", runners::taskspy::list_tasks(), error_display);
         } else {
@@ -300,7 +306,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::composer::is_available() {
+    if selected("composer") && runners::composer::is_available() {
         if runners::composer::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "composer", runners::composer::list_tasks(), error_display);
         } else {
@@ -309,7 +315,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::jbang::is_available() {
+    if selected("jbang") && runners::jbang::is_available() {
         if runners::jbang::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "jbang", runners::jbang::list_tasks(), error_display);
         } else {
@@ -318,7 +324,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::poetry::is_available() {
+    if selected("poetry") && runners::poetry::is_available() {
         if runners::poetry::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "poetry", runners::poetry::list_tasks(), error_display);
         } else {
@@ -327,7 +333,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::poe::is_available() {
+    if selected("poe") && runners::poe::is_available() {
         if runners::poe::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "poe", runners::poe::list_tasks(), error_display);
         } else {
@@ -336,7 +342,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::argcfile::is_available() {
+    if selected("argc") && runners::argcfile::is_available() {
         if runners::argcfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "argc", runners::argcfile::list_tasks(), error_display);
         } else {
@@ -345,7 +351,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::amberfile::is_available() {
+    if selected("amber") && runners::amberfile::is_available() {
         if runners::amberfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "amber", runners::amberfile::list_tasks(), error_display);
         } else {
@@ -354,7 +360,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::uv_scripts::is_available() {
+    if selected("uvs") && runners::uv_scripts::is_available() {
         if runners::uv_scripts::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "uvs", runners::uv_scripts::list_tasks(), error_display);
         } else {
@@ -368,7 +374,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::nurfile::is_available() {
+    if selected("nur") && runners::nurfile::is_available() {
         if runners::nurfile::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "nur", runners::nurfile::list_tasks(), error_display);
         } else {
@@ -382,7 +388,7 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::usql::is_available() {
+    if selected("usql") && runners::usql::is_available() {
         if runners::usql::is_command_available() {
             insert_runner_tasks(&mut all_tasks, "usql", runners::usql::list_tasks(), error_display);
         } else {
@@ -396,10 +402,10 @@ pub fn list_all_runner_tasks(
             }
         }
     }
-    if runners::xtask::is_available() {
+    if selected("xtask") && runners::xtask::is_available() {
         insert_runner_tasks(&mut all_tasks, "xtask", runners::xtask::list_tasks(), error_display);
     }
-    if runners::xtask_go::is_available() {
+    if selected("xtask-go") && runners::xtask_go::is_available() {
         insert_runner_tasks(&mut all_tasks, "xtask-go", runners::xtask_go::list_tasks(), error_display);
     }
     /*all_tasks.iter().for_each(|(runner, tasks)| {

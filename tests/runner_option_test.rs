@@ -1,0 +1,112 @@
+//! Only the runner given by `--runner` is loaded, commands of other runners are never executed
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+/// Runners that execute a command to list tasks: runner, task file, command and its output
+const RUNNERS: &[(&str, &str, &str, &str)] = &[
+    ("rake", "Rakefile", "rake", "rake hello  # Say hi"),
+    ("jake", "jakefile.js", "jake", "jake hello  # Say hi"),
+    ("gulp", "gulpfile.js", "gulp", "hello"),
+    ("grunt", "Gruntfile.js", "grunt", "Available tasks\n  hello  Say hi\n"),
+    ("just", "justfile", "just", r#"{"recipes": {"hello": {"name": "hello"}}}"#),
+    ("xtask", "xtask/main.go", "cargo", "  hello  Say hi"),
+    ("xtask-go", "xtask/main.go", "go", "  hello  Say hi"),
+    ("shell", "Procfile", "task.sh", "commands: hello"),
+];
+
+fn write_script(path: &Path, name: &str, output: &str, log: &Path) {
+    let script = format!("#!/bin/sh\necho {name} >> '{}'\ncat <<'END'\n{output}\nEND\n", log.display());
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A project with all runners above. Each command appends its name to `commands.log`.
+fn create_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let log = root.join("commands.log");
+    std::fs::create_dir(root.join("xtask")).unwrap();
+    std::fs::create_dir(root.join("fake-bin")).unwrap();
+    for (_, file, command, output) in RUNNERS {
+        std::fs::write(root.join(file), "").unwrap();
+        let script = if *command == "task.sh" { root.join(command) } else { root.join("fake-bin").join(command) };
+        write_script(&script, command, output, &log);
+    }
+    std::fs::write(root.join("Cargo.toml"), "").unwrap();
+    std::fs::write(root.join("go.mod"), "").unwrap();
+    std::fs::write(root.join("Procfile"), "hello: echo hello from procfile\n").unwrap();
+    // `ant` is not installed, and it's reported if the runner is loaded
+    std::fs::write(root.join("build.xml"), "<project/>").unwrap();
+    dir
+}
+
+/// Run tk, and return sorted names of the executed commands.
+fn run_tk(dir: &Path, args: &[&str]) -> (Output, Vec<String>) {
+    let log = dir.join("commands.log");
+    let _ = std::fs::remove_file(&log);
+    let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.join("fake-bin").display()))
+        .env_remove("TK_TASK_ID")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let mut commands: Vec<String> =
+        std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_owned).collect();
+    commands.sort();
+    (output, commands)
+}
+
+#[test]
+fn test_only_given_runner_is_loaded() {
+    let dir = create_project();
+    for (runner, _, command, _) in RUNNERS {
+        for args in [
+            &["-r", runner, "hello"][..],
+            &["-r", runner, "--list"],
+            &["-r", runner, "--list", "--json"],
+            &["-r", runner, "--summary"],
+        ] {
+            let (output, mut commands) = run_tk(dir.path(), args);
+            // the same command lists and runs the task
+            commands.dedup();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{args:?} {output:?}");
+            assert!(stdout.contains("hello"), "{args:?} {output:?}");
+            assert!(!stdout.contains("ant("), "{args:?} {output:?}");
+            assert_eq!(commands, [*command], "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn test_no_command_is_executed_for_other_names() {
+    let dir = create_project();
+    // a runner without any command
+    let (output, commands) = run_tk(dir.path(), &["-r", "procfile", "hello"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("hello from procfile"), "{output:?}");
+    assert!(commands.is_empty(), "{commands:?}");
+    // an unknown runner
+    let (output, commands) = run_tk(dir.path(), &["-r", "unknown", "hello"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(commands.is_empty(), "{commands:?}");
+    // a package manager: `cargo build` is executed without `cargo xtask --help`
+    let (output, commands) = run_tk(dir.path(), &["-r", "cargo", "build"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(commands, ["cargo"]);
+}
+
+#[test]
+fn test_all_runners_are_loaded_by_default() {
+    let dir = create_project();
+    let (output, commands) = run_tk(dir.path(), &["--list"]);
+    let mut expected: Vec<&str> = RUNNERS.iter().map(|(_, _, command, _)| *command).collect();
+    expected.sort();
+    assert_eq!(commands, expected);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ant("), "{output:?}");
+}
