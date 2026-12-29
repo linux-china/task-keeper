@@ -5,6 +5,7 @@
 ## 0.35.8
 
 - Update to maven wrapper 3.4.0
+- Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 
 ## 0.35.7 - 2026-11-16
 

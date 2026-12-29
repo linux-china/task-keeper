@@ -256,13 +256,14 @@ enum MarkdownAttribute<'a> {
     // Tokens can be literal strings, of any length.
     #[token("}")]
     RBRACE,
-    #[regex(r"#([a-zA-Z0-9_-]+)")]
+    // up to a blank or `}`: a truncated ID, such as `db` of `db:drop`, would be the name of another task
+    #[regex(r"#[^\s}]+")]
     ID(&'a str),
-    #[regex(r"\.([a-zA-Z0-9]+)")]
+    #[regex(r"\.([a-zA-Z0-9_-]+)")]
     CLASS(&'a str),
     #[regex(r"([a-zA-Z0-9]+)")]
     BooleanKey(&'a str),
-    #[regex(r#"([a-zA-Z0-9-_:@.]+)=([^\s"]+)"#)]
+    #[regex(r#"([a-zA-Z0-9-_:@.]+)=([^\s"}]+)"#)]
     KV(&'a str),
     #[regex(r#"([a-zA-Z0-9-_:@.]+)="([^"]+)""#)]
     KV2(&'a str),
@@ -313,7 +314,50 @@ mod tests {
     fn test_parse_markdown_attributes() {
         let text = r#"{#hello .node .js defer key1=value1 key2="good morning" x-on:click="count++" @click="open = ! open"  @click.outside="open = false"}"#;
         let attributes = parse_markdown_attributes(text);
-        println!("{:?}", attributes);
+        let expected = [
+            ("id", "hello"),
+            ("class", "node js"),
+            ("defer", "true"),
+            ("key1", "value1"),
+            ("key2", "good morning"),
+            ("x-on:click", "count++"),
+            ("@click", "open = ! open"),
+            ("@click.outside", "open = false"),
+        ];
+        assert_eq!(attributes, HashMap::from(expected.map(|(k, v)| (k.to_string(), v.to_string()))));
+    }
+
+    #[test]
+    fn test_parse_id_class_and_unquoted_value() {
+        // the ID runs up to a blank or `}`
+        for id in ["hello", "my-task_2", "db:migrate", "a.b", "docs/build", "c++", "部署", "a#b"] {
+            for text in [format!("{{#{id}}}"), format!("{{ #{id} }}"), format!("{{.node #{id} desc=greet}}")] {
+                let attributes = parse_markdown_attributes(&text);
+                assert_eq!(attributes.get("id").map(String::as_str), Some(id), "{text}");
+            }
+        }
+        // `}` is not a part of an unquoted value, but it's kept in a quoted one
+        assert_eq!(parse_markdown_attributes("{#hello desc=greet}")["desc"], "greet");
+        assert_eq!(parse_markdown_attributes("{#hello desc=greet .node}")["desc"], "greet");
+        assert_eq!(parse_markdown_attributes("{#hello desc=\"run ${X}\"}")["desc"], "run ${X}");
+        // a class with `-` or `_` is a single class
+        assert_eq!(parse_markdown_attributes("{#hello .line-numbers .a_b}")["class"], "line-numbers a_b");
+        let attributes = parse_markdown_attributes("{#hello .no-node}");
+        assert_eq!(attributes.len(), 2, "{attributes:?}");
+    }
+
+    #[test]
+    fn test_parse_tasks_with_namespace() {
+        let text = "```shell {#db:migrate}\necho MIGRATE\n```\n```shell {#db:drop}\necho DROP\n```\n```shell {#部署}\necho DEPLOY\n```\n";
+        let tasks = parse_tasks(text);
+        let tasks: Vec<(&str, &str)> = tasks
+            .iter()
+            .map(|t| (t.name.as_str(), t.code_block.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            tasks,
+            vec![("db:migrate", "echo MIGRATE"), ("db:drop", "echo DROP"), ("部署", "echo DEPLOY")]
+        );
     }
 
     #[test]

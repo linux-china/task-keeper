@@ -360,6 +360,9 @@ curl https://httpbin.org/ip
 ```
 ~~~
 
+The task name runs up to a blank or `}`, so names such as `{#db:migrate}` and `{#docs.build}` are supported. Separate
+classes and attributes with a space: `{#task_name .deno desc="my task"}`.
+
 Now only `shell`, `sh`, `javascript` and `typescript` are supported.
 
 Run JavaScript/TypeScript by `node`, `deno` or `bun`:
