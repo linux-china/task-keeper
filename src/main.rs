@@ -1,4 +1,4 @@
-use crate::app::build_app;
+use crate::app::{build_app, get_direct_command};
 use crate::errors::KeeperError;
 use crate::keeper::{list_all_runner_tasks, run_tasks};
 use crate::models::TaskContext;
@@ -168,16 +168,10 @@ fn main() {
         // setup path
         reset_path_env();
         // check to execute command directly
-        let tk_args = env::args().skip(1).collect::<Vec<String>>();
-        if tk_args[0] == "--" && tk_args.len() > 1 {
+        let argv = env::args().skip(1).collect::<Vec<String>>();
+        if let Some(command_and_args) = get_direct_command(&matches, &argv) {
             // execute command line after double dash
-            let command = &tk_args[1];
-            let args = tk_args
-                .iter()
-                .skip(2)
-                .map(|arg| arg.as_str())
-                .collect::<Vec<&str>>();
-            match command_utils::run_command(command, &args, false) {
+            match command_utils::run_command(command_and_args[0], &command_and_args[1..], verbose) {
                 Ok(output) if !output.status.success() => {
                     std::process::exit(command_utils::exit_code(&output.status));
                 }
