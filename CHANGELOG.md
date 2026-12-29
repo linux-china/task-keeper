@@ -5,6 +5,9 @@
 ## 0.35.8
 
 - Update to maven wrapper 3.4.0
+- Fix secrets leaked in logs: values of environment variables are no longer printed when a command fails to start, such as
+  `task.sh` without execute permission, or by `--verbose`
+- Fix panic if any environment variable is not valid UTF-8
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`

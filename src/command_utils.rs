@@ -262,7 +262,6 @@ pub fn run_command_line_from_stdin(
         let _guard = RunningChildGuard::new();
         let mut child = Command::new(resolve_program(command_name))
             .args(&args)
-            .envs(std::env::vars())
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -305,8 +304,6 @@ pub fn run_command_with_env_vars(
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    // child process inherits environment variables from tk, and no `envs(std::env::vars())`
-    // to avoid printing all environment variables(including secrets) in verbose mode
     let mut command = Command::new(resolve_program(command_name));
     if args.len() > 0 {
         command.args(args);
@@ -325,7 +322,7 @@ pub fn run_command_with_env_vars(
 /// Spawn the command with inherited stdio and wait for it, or intercept its output for notification.
 fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
     if verbose {
-        print_line(&format!("[tk] command line:  {:?}", command));
+        print_line(&format!("[tk] command line:  {}", describe_command(&command)));
     }
     if is_notification_enabled() {
         return intercept_output(&mut command);
@@ -337,7 +334,21 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
         .stderr(Stdio::inherit())
         .output()
         .map(CommandOutput::from)
-        .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command)))
+        .change_context(KeeperError::FailedToRunTasks(describe_command(&command)))
+}
+
+/// Working directory, program and arguments of the command, to be printed in logs and error messages.
+/// `{:?}` of `Command` is not used, because it prints values of environment variables, which may be secrets.
+fn describe_command(command: &Command) -> String {
+    let mut text = String::new();
+    if let Some(dir) = command.get_current_dir() {
+        text.push_str(&format!("cd {:?} && ", dir));
+    }
+    text.push_str(&format!("{:?}", command.get_program()));
+    for arg in command.get_args() {
+        text.push_str(&format!(" {:?}", arg));
+    }
+    text
 }
 
 /// Run command line by POSIX `sh -c` (`cmd /C` on Windows), never by `$SHELL`,
@@ -445,7 +456,7 @@ pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<K
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command)))?;
+        .change_context(KeeperError::FailedToRunTasks(describe_command(command)))?;
     // Create threads to handle both streams
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -513,12 +524,11 @@ pub fn capture_command_output(command_name: &str, args: &[&str]) -> Result<Outpu
         command.args(args);
     }
     let output = command
-        .envs(std::env::vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command)))?;
+        .change_context(KeeperError::FailedToRunTasks(describe_command(&command)))?;
     Ok(output)
 }
 
@@ -663,6 +673,15 @@ mod tests {
     }
 
     #[test]
+    fn test_describe_command_without_env_vars() {
+        let mut command = Command::new("npm");
+        command.args(["run", "say hello"]).env("API_KEY", "secret");
+        assert_eq!(describe_command(&command), r#""npm" "run" "say hello""#);
+        command.current_dir("web");
+        assert_eq!(describe_command(&command), r#"cd "web" && "npm" "run" "say hello""#);
+    }
+
+    #[test]
     fn test_forward_output_to_closed_console() {
         struct ClosedConsole;
         impl Write for ClosedConsole {
@@ -684,7 +703,7 @@ mod tests {
     #[test]
     fn test_intercept_output() {
         let mut command = Command::new("java");
-        command.args(["-version"]).envs(std::env::vars());
+        command.args(["-version"]);
         let output = intercept_output(&mut command).unwrap();
         println!("{}", output.stderr.unwrap())
     }

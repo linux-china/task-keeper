@@ -318,7 +318,6 @@ fn run_command(command_name: &str, args: &[String]) -> anyhow::Result<()> {
     let mut command = std::process::Command::new(resolve_program(command_name));
     command
         .args(args)
-        .envs(std::env::vars())
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -413,7 +412,6 @@ pub fn capture_command_output(command_name: &str, args: &[&str]) -> io::Result<O
         command.args(args);
     }
     command
-        .envs(std::env::vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
