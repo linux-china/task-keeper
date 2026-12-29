@@ -3,19 +3,54 @@ use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use error_stack::{Report, ResultExt};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use jsonc_parser::parse_to_serde_value;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use which::which;
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Deserialize, Debug, Default)]
 struct DenoJson {
-    pub tasks: Option<HashMap<String, String>>,
+    pub tasks: Option<BTreeMap<String, TaskDefinition>>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+enum TaskDefinition {
+    Command(String),
+    // Deno 2: all fields are optional, e.g. a task with `dependencies` only
+    Object {
+        description: Option<String>,
+        command: Option<String>,
+        dependencies: Option<Vec<String>>,
+    },
+}
+
+impl TaskDefinition {
+    fn description(self) -> String {
+        match self {
+            TaskDefinition::Command(command) => command,
+            TaskDefinition::Object {
+                description,
+                command,
+                dependencies,
+            } => description
+                .or(command)
+                .or(dependencies.map(|names| format!("depends on: {}", names.join(", "))))
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// Find the config file in the current directory, `deno.json` is preferred like Deno.
+pub fn find_config_file() -> Option<&'static str> {
+    let dir = std::env::current_dir().ok()?;
+    ["deno.json", "deno.jsonc"]
+        .into_iter()
+        .find(|name| dir.join(name).exists())
 }
 
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("deno.json").exists())
-        .unwrap_or(false)
+    find_config_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
@@ -24,23 +59,24 @@ pub fn is_command_available() -> bool {
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     std::env::current_dir()
-        .map(|dir| dir.join("deno.json"))
+        .map(|dir| dir.join(find_config_file().unwrap_or("deno.json")))
         .map(|path| std::fs::read_to_string(path).unwrap_or("{}".to_owned()))
         .change_context(KeeperError::InvalidDenoJson)
-        .and_then(|data| {
-            serde_json::from_str::<DenoJson>(&data).change_context(KeeperError::InvalidDenoJson)
-        })
-        .map(|deno_json| {
-            deno_json
-                .tasks
-                .map(|scripts| {
-                    scripts
-                        .iter()
-                        .map(|(name, command)| task!(name, "deno", command))
-                        .collect()
-                })
-                .unwrap_or_else(|| vec![])
-        })
+        .and_then(|data| parse_tasks(&data))
+}
+
+/// Parse tasks from `deno.json` or `deno.jsonc`, both can contain comments and trailing commas.
+fn parse_tasks(data: &str) -> Result<Vec<Task>, Report<KeeperError>> {
+    // an empty file is parsed as null
+    let deno_json = parse_to_serde_value::<Option<DenoJson>>(data, &Default::default())
+        .change_context(KeeperError::InvalidDenoJson)?
+        .unwrap_or_default();
+    Ok(deno_json
+        .tasks
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, definition)| task!(name, "deno", definition.description()))
+        .collect())
 }
 
 pub fn run_task(
@@ -63,6 +99,41 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_tasks() {
+        let data = r#"{
+  // tasks of the project
+  "tasks": {
+    "all": {"dependencies": ["build", "lint"]},
+    "build": {"command": "deno run build.ts", "dependencies": ["hello"]},
+    "hello": "echo hello", /* string */
+    "lint": {"description": "Lint the code", "command": "deno lint"},
+  },
+}"#;
+        let tasks: Vec<(String, String)> = parse_tasks(data)
+            .unwrap()
+            .into_iter()
+            .map(|task| (task.name, task.description))
+            .collect();
+        let expected = [
+            ("all", "depends on: build, lint"),
+            ("build", "deno run build.ts"),
+            ("hello", "echo hello"),
+            ("lint", "Lint the code"),
+        ];
+        assert_eq!(
+            tasks,
+            expected.map(|(name, description)| (name.to_owned(), description.to_owned()))
+        );
+    }
+
+    #[test]
+    fn test_parse_without_tasks() {
+        assert!(parse_tasks("").unwrap().is_empty());
+        assert!(parse_tasks(r#"{"imports": {}}"#).unwrap().is_empty());
+        assert!(parse_tasks(r#"{"tasks": "#).is_err());
+    }
 
     #[test]
     fn test_parse() {

@@ -134,7 +134,7 @@ pub fn get_runner_file_name(runner: &str) -> &'static str {
         "procfile" => "Procfile",
         "usql" => "queries.sql",
         "npm" => "package.json",
-        "deno" => "deno.json",
+        "deno" => denojson::find_config_file().unwrap_or("deno.json"),
         "composer" => "composer.json",
         "fleet" => ".fleet/run.json",
         "vscode" => ".vscode/tasks.json",

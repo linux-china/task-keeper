@@ -58,7 +58,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * ant(build.xml): https://ant.apache.org/
 * npm(package.json): https://docs.npmjs.com/cli/v8/using-npm/scripts
 * jake(jakefile.js): https://jakejs.com
-* deno(deno.json): https://deno.land/manual/tools/task_runner
+* deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
 * just(justfile): https://github.com/casey/just
 * Rakefile(rake): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
