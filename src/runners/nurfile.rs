@@ -51,14 +51,18 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let mut args = vec![];
-    args.extend(global_args);
+    let args = build_args(task, task_args, global_args);
+    run_command("nur", &args, verbose)
+}
+
+/// Everything after the task name is passed to the task, so options of nur itself must be placed
+/// before the task name.
+fn build_args<'a>(task: &'a str, task_args: &[&'a str], global_args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = global_args.to_vec();
     args.push("--quiet");
     args.push(task);
     args.extend(task_args);
-    let tk_args = env::args().skip(2).collect::<Vec<String>>();
-    args.extend(tk_args.iter().map(|s| s.as_str()));
-    run_command("nur", &args, verbose)
+    args
 }
 
 #[cfg(test)]
@@ -70,6 +74,15 @@ mod tests {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
         }
+    }
+
+    #[test]
+    fn test_build_args() {
+        assert_eq!(build_args("hello", &[], &[]), vec!["--quiet", "hello"]);
+        assert_eq!(
+            build_args("hello", &["--name", "x"], &["--stdin"]),
+            vec!["--stdin", "--quiet", "hello", "--name", "x"]
+        );
     }
 
     #[test]
