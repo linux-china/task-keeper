@@ -1,4 +1,5 @@
 use crate::command_utils::{CommandOutput, run_command};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -18,7 +19,7 @@ pub fn is_command_available() -> bool {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let taskfile_text = std::env::current_dir()
         .map(|dir| dir.join("Taskfile.ts"))
-        .and_then(std::fs::read_to_string)
+        .and_then(read_text)
         .change_context(KeeperError::InvalidTaskFileTs)?;
     Ok(parse_tasks(&taskfile_text))
 }

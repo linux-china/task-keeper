@@ -1,4 +1,5 @@
 use crate::command_utils::{run_command, CommandOutput};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -21,7 +22,7 @@ pub fn is_command_available() -> bool {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let queries_sql_text = env::current_dir()
         .map(|dir| dir.join("queries.sql"))
-        .and_then(std::fs::read_to_string)
+        .and_then(read_text)
         .change_context(KeeperError::InvalidQueriesSQL)?;
     Ok(parse_tasks(&queries_sql_text))
 }
@@ -61,7 +62,7 @@ fn get_dsn_url() -> Option<String> {
     dsn_url.or_else(|| {
         env::current_dir()
             .map(|dir| dir.join("queries.sql"))
-            .and_then(std::fs::read_to_string)
+            .and_then(read_text)
             .ok()?
             .lines()
             .find_map(|line| line.strip_prefix("-- DSN_URL="))

@@ -1,4 +1,5 @@
 use crate::command_utils::{list_tasks_from_usage, run_command, CommandOutput};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::managers::golang::is_go_file;
 use crate::models::Task;
@@ -28,7 +29,7 @@ fn get_package(xtask_dir: &Path) -> &'static str {
 
 /// Whether the file is a standalone script with `//go:build ignore`, which must be before `package`.
 fn is_ignored(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|code| {
+    read_text(file).is_ok_and(|code| {
         code.lines()
             .map(str::trim)
             .take_while(|line| !line.starts_with("package "))
@@ -70,6 +71,7 @@ mod tests {
         for (code, package) in [
             ("//go:build ignore\n\npackage main\n", "xtask/main.go"),
             ("// Tasks\r\n\r\n//go:build ignore\r\n\r\npackage main\r\n", "xtask/main.go"),
+            ("\u{FEFF}//go:build ignore\n\npackage main\n", "xtask/main.go"),
             ("//go:build !windows\n\npackage main\n", "./xtask"),
             ("package main\n\n//go:build ignore\n", "./xtask"),
         ] {

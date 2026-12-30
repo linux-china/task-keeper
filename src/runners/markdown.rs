@@ -1,6 +1,7 @@
 use crate::command_utils::{
     is_command_available, run_command, run_command_by_cmd, run_command_with_input, unsupported_args, CommandOutput,
 };
+use crate::common::text::decode_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -20,33 +21,14 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     Ok(parse_tasks(&read_readme()?.0))
 }
 
-/// Text of README.md, and whether characters are lost, see `decode_text`.
+/// Text of README.md, and whether characters are lost, see `decode_text`. It's a document, so an encoding other than
+/// UTF-8 is not an error.
 fn read_readme() -> Result<(String, bool), Report<KeeperError>> {
     std::env::current_dir()
         .map(|dir| dir.join("README.md"))
         .and_then(std::fs::read)
         .map(decode_text)
         .change_context(KeeperError::InvalidReadmeMd)
-}
-
-/// Decode UTF-8, or UTF-16 with BOM, which is written by `>` of Windows PowerShell. README.md is a document, so other
-/// encodings, such as GBK, are not an error: invalid characters are replaced by U+FFFD, and `true` is returned.
-fn decode_text(bytes: Vec<u8>) -> (String, bool) {
-    let to_u16: fn([u8; 2]) -> u16 = match bytes[..] {
-        [0xFF, 0xFE, ..] => u16::from_le_bytes,
-        [0xFE, 0xFF, ..] => u16::from_be_bytes,
-        _ => {
-            return match String::from_utf8(bytes) {
-                Ok(text) => (text, false),
-                Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
-            };
-        }
-    };
-    let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|unit| to_u16([unit[0], unit[1]])).collect();
-    match String::from_utf16(&units) {
-        Ok(text) => (text, false),
-        Err(_) => (String::from_utf16_lossy(&units), true),
-    }
 }
 
 fn parse_tasks(readme_md: &str) -> Vec<Task> {
@@ -398,25 +380,6 @@ mod tests {
             tasks,
             vec![("db:migrate", "echo MIGRATE"), ("db:drop", "echo DROP"), ("部署", "echo DEPLOY")]
         );
-    }
-
-    #[test]
-    fn test_decode_text() {
-        let text = "# 项目 🚀\n";
-        assert_eq!(decode_text(text.into()), (text.to_owned(), false));
-        // U+FFFD written by the user is not an invalid character
-        assert_eq!(decode_text("\u{FFFD}".into()), ("\u{FFFD}".to_owned(), false));
-        for (bom, to_bytes) in [([0xFF, 0xFE], u16::to_le_bytes as fn(u16) -> [u8; 2]), ([0xFE, 0xFF], u16::to_be_bytes)] {
-            let encode = |units: &[u16]| [&bom[..], &units.iter().flat_map(|unit| to_bytes(*unit)).collect::<Vec<u8>>()].concat();
-            let units: Vec<u16> = text.encode_utf16().collect();
-            assert_eq!(decode_text(encode(&units)), (text.to_owned(), false));
-            // a surrogate without the other half
-            assert_eq!(decode_text(encode(&[0x61, 0xD83D, 0x62])), ("a\u{FFFD}b".to_owned(), true));
-        }
-        // `项目` in GBK
-        let (text, is_lossy) = decode_text(b"# \xCF\xEE\xC4\xBF\ntext".to_vec());
-        assert!(is_lossy && text.starts_with("# \u{FFFD}") && text.ends_with("\ntext"), "{text}");
-        assert_eq!(decode_text(vec![]), (String::new(), false));
     }
 
     #[test]

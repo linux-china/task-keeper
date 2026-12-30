@@ -1,4 +1,5 @@
 use crate::command_utils::resolve_program;
+use crate::common::text::read_text;
 use crate::common::version::split_version;
 use colored::Colorize;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,7 @@ use std::process::Command;
 /// Required version in a version file, such as `.node-version`, without the `v` prefix.
 /// `None` if the file has no version, or requires `system`, which is the one in PATH for pyenv and nodenv.
 pub fn read_version_file(file_name: &str) -> Option<String> {
-    parse_version_file(&std::fs::read_to_string(file_name).ok()?)
+    parse_version_file(&read_text(file_name).ok()?)
 }
 
 /// Only the first version is used: pyenv allows several ones, and the first one is the default.

@@ -3,6 +3,7 @@ use crate::command_utils::{
     split_command_line, CommandOutput, CustomShell, ShellKind, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::signals::is_interrupted;
@@ -687,7 +688,7 @@ fn describe_task(task: &VSTask) -> Option<Task> {
 fn parse_tasks_json() -> Result<Vec<VSTask>, Report<KeeperError>> {
     let data = std::env::current_dir()
         .map(|dir| dir.join(".vscode").join("tasks.json"))
-        .map(|path| std::fs::read_to_string(path).unwrap_or("{}".to_owned()))
+        .map(|path| read_text(path).unwrap_or("{}".to_owned()))
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
     let (tasks, errors) = parse_tasks(&data)?;
     static WARNING: Once = Once::new();
@@ -747,7 +748,7 @@ fn find_dependency(
 
 /// Whether package.json in the directory has the script. `install` is always available.
 fn has_npm_script(script: &str, path: Option<&str>) -> bool {
-    std::fs::read_to_string(Path::new(path.unwrap_or(".")).join("package.json"))
+    read_text(Path::new(path.unwrap_or(".")).join("package.json"))
         .ok()
         .and_then(|content| serde_json::from_str::<PackageJson>(&content).ok())
         .is_some_and(|package_json| {

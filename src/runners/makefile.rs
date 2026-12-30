@@ -1,6 +1,7 @@
 use crate::command_utils::{
     capture_command_output, capture_task_list, ensure_tasks_listed, run_command, CommandOutput,
 };
+use crate::common::text::strip_utf8_bom;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -35,8 +36,9 @@ pub fn is_command_available() -> bool {
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let task_file = find_task_file().unwrap_or("Makefile");
-    if let Ok(file) = std::fs::File::open(task_file) {
-        if let Ok(mf) = makefile_lossless::Makefile::from_reader(file) {
+    if let Ok(makefile) = std::fs::read(task_file) {
+        // make ignores the BOM too, but it doesn't support UTF-16, and tells the reason below
+        if let Ok(mf) = makefile_lossless::Makefile::from_reader(strip_utf8_bom(&makefile)) {
             return Ok(mf
                 .rules()
                 .flat_map(|r| r.targets().collect::<Vec<_>>())

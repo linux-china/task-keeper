@@ -1,4 +1,5 @@
 use crate::command_utils::{CommandOutput, run_command};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -30,7 +31,7 @@ pub fn find_amber_file_name() -> Option<String> {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     if let Some(amberfile) = find_amber_file_name() {
         let amberfile_text =
-            std::fs::read_to_string(&amberfile).change_context(KeeperError::InvalidAmberfile)?;
+            read_text(&amberfile).change_context(KeeperError::InvalidAmberfile)?;
         Ok(parse_tasks(&amberfile_text))
     } else {
         Ok(vec![])

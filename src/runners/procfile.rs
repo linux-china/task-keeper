@@ -1,4 +1,5 @@
 use crate::command_utils::{append_args, run_user_command_line, CommandOutput};
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -19,7 +20,7 @@ pub fn is_available() -> bool {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let procfile_text = env::current_dir()
         .map(|dir| dir.join("Procfile"))
-        .and_then(std::fs::read_to_string)
+        .and_then(read_text)
         .change_context(KeeperError::InvalidProcfile)?;
     Ok(parse_tasks(&procfile_text))
 }

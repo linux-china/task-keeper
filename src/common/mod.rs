@@ -1,8 +1,10 @@
 pub mod notification;
 pub mod pyproject;
+pub mod text;
 pub mod tool;
 pub mod version;
 
+use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{Report, ResultExt};
@@ -31,7 +33,7 @@ pub fn parse_package_json() -> core::result::Result<PackageJson, Report<KeeperEr
 }
 
 fn read_package_json(dir: &Path) -> core::result::Result<PackageJson, Report<KeeperError>> {
-    let content = fs::read_to_string(dir.join("package.json")).unwrap_or_else(|_| "{}".to_owned()); // HACK: if file read fails, fallback to empty json
+    let content = read_text(dir.join("package.json")).unwrap_or_else(|_| "{}".to_owned()); // HACK: if file read fails, fallback to empty json
 
     serde_json::from_str::<PackageJson>(&content).change_context(KeeperError::InvalidPackageJson)
 }
@@ -46,7 +48,7 @@ pub struct ComposerJson {
 pub fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
     std::env::current_dir()
         .map(|dir| dir.join("composer.json"))
-        .map(|path| fs::read_to_string(path).unwrap_or("{}".to_owned()))
+        .map(|path| read_text(path).unwrap_or("{}".to_owned()))
         .change_context(KeeperError::InvalidComposerJson)
         .and_then(|data| {
             serde_json::from_str::<ComposerJson>(&data).change_context(KeeperError::InvalidComposerJson)

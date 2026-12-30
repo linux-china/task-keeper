@@ -23,6 +23,10 @@
   executed
 - Fix npm scripts and package managers refused if `scripts` of package.json has values that are not strings, such as
   `"//": ["comment"]`. They are ignored, as npm does
+- Fix files with BOM, which is written by some editors on Windows. package.json, composer.json, deno.json, jbang-catalog.json,
+  and tasks.json of VS Code and Zed failed to be parsed. The first task of Procfile, `queries.sql`, Makefile, `Taskfile.ts`,
+  Amberfile and README.md was missing, so `tk build` might run `cargo build` instead. Versions in `.java-version`,
+  `.node-version` and `.python-version` were not found
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
