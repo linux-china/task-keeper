@@ -2,6 +2,7 @@ use crate::command_utils::{CommandOutput, run_command_line_with_args};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
+use std::path::Path;
 use which::which;
 
 pub fn is_available() -> bool {
@@ -16,7 +17,12 @@ pub fn is_command_available() -> bool {
 
 pub fn get_task_command_map() -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
-    task_command_map.insert("install".to_string(), "blood pkg fetch".to_string());
+    let has_lock_file = std::env::current_dir()
+        .map(|dir| has_lock_file(&dir))
+        .unwrap_or(false);
+    // `blood pkg fetch` fails without `package.lock`, and `blood pkg lock` creates it and fetches dependencies too
+    let install = if has_lock_file { "blood pkg fetch" } else { "blood pkg lock" };
+    task_command_map.insert("install".to_string(), install.to_string());
     task_command_map.insert("compile".to_string(), "blood build --dev".to_string());
     task_command_map.insert("build".to_string(), "blood build --dev".to_string());
     task_command_map.insert("release".to_string(), "blood build --release".to_string());
@@ -29,11 +35,18 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     if cargo_bin {
         task_command_map.insert("start".to_string(), "blood run".to_string());
     }
-    task_command_map.insert(
-        "self-update".to_string(),
-        "blood toolchain install 0.0.27".to_string(),
-    );
+    // `blood toolchain install` requires a version, and doesn't make it the default one
+    task_command_map.insert("self-update".to_string(), "blood update".to_string());
     task_command_map
+}
+
+/// Members of a workspace share `package.lock` next to `workspace.blood`, and the nearest workspace is used.
+fn has_lock_file(dir: &Path) -> bool {
+    dir.ancestors()
+        .find(|dir| dir.join("workspace.blood").exists())
+        .unwrap_or(dir)
+        .join("package.lock")
+        .exists()
 }
 
 pub fn run_task(

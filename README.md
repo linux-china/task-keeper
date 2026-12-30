@@ -226,6 +226,9 @@ Available. Please install `cargo-tree`, `cargo-outdated`.
 
 Available. Please refer [Blood](https://blood-lang.org/)
 
+`tk install` runs `blood pkg fetch`, or `blood pkg lock` if there is no `package.lock`, which creates it and fetches
+dependencies too. For a member of a workspace, `package.lock` is next to `workspace.blood`.
+
 ### Composer
 
 Available. `build`, `start`, `test` and `doc` require the script with the same name in `composer.json`, but `start` is always

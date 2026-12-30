@@ -294,6 +294,38 @@ fn test_bazel() {
     }
 }
 
+/// `blood pkg fetch` fails without `package.lock`, which is in the root of the workspace for its members.
+#[test]
+fn test_blood_install() {
+    let dir = create_project(&["package.blood"], &["blood"]);
+    let root = dir.path();
+    assert_executed(root, &["install"], "blood executed: pkg lock");
+    assert_executed(root, &["install", "--frozen"], "blood executed: pkg lock --frozen");
+    let (_, stdout) = run_tk(root, &["--list"]);
+    assert!(stdout.contains("blood pkg lock\n"), "{stdout}");
+    std::fs::write(root.join("package.lock"), "").unwrap();
+    assert_executed(root, &["install"], "blood executed: pkg fetch");
+    assert_executed(root, &["install", "--offline"], "blood executed: pkg fetch --offline");
+    let (_, stdout) = run_tk(root, &["--list"]);
+    assert!(stdout.contains("blood pkg fetch\n"), "{stdout}");
+
+    let member = root.join("libs/app");
+    std::fs::create_dir_all(&member).unwrap();
+    std::fs::write(member.join("package.blood"), "").unwrap();
+    let assert_member = |command: &str| {
+        let output = tk_command(&member, &["install"]).env("PATH", root.join("fake-bin")).output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, format!("[tk] execute install from blood\nblood executed: {command}\n"));
+    };
+    // the parent directory is another package, not a workspace
+    assert_member("pkg lock");
+    std::fs::write(root.join("workspace.blood"), "").unwrap();
+    assert_member("pkg fetch");
+    // only the nearest workspace is used
+    std::fs::write(root.join("libs/workspace.blood"), "").unwrap();
+    assert_member("pkg lock");
+}
+
 #[test]
 fn test_requirements_with_uv() {
     // uv is used if it's possible, and pip is not necessary
