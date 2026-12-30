@@ -216,3 +216,39 @@ fn test_package_managers_are_executed_if_a_runner_is_not_installed() {
     assert!(output.status.success(), "{output:?}");
     assert!(stdout.contains("ant(") && stdout.contains("cargo executed"), "{output:?}");
 }
+
+/// README.md is a document: its encoding doesn't matter for package managers and other code blocks.
+#[test]
+fn test_readme_not_utf8() {
+    // `项目` as the title, and `你好` in the last code block
+    let gbk = b"# \xCF\xEE\xC4\xBF\n\n```shell {#greet}\necho hi from readme\n```\n\n```shell {#zh}\necho \xC4\xE3\xBA\xC3\n```\n";
+    let text = "# 项目\n\n```shell {#greet}\necho hi from readme\n```\n\n```shell {#zh}\necho 你好\n```\n";
+    let utf16: Vec<u8> = format!("\u{FEFF}{text}").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (encoding, readme) in [("GBK", &gbk[..]), ("UTF-16", &utf16)] {
+        let dir = create_project(&[("Cargo.toml", "")], "fake-bin/cargo", "cargo executed", "", 0);
+        std::fs::write(dir.path().join("README.md"), readme).unwrap();
+        let run = |task: &str| {
+            let output = run_tk(dir.path(), &[task]);
+            let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+            (output.status.code(), text)
+        };
+        let (code, text) = run("build");
+        assert_eq!(code, Some(0), "{encoding}: {text}");
+        assert!(text.contains("cargo executed") && !text.contains("README.md"), "{encoding}: {text}");
+        let (code, text) = run("greet");
+        assert_eq!(code, Some(0), "{encoding}: {text}");
+        assert!(text.contains("hi from readme"), "{encoding}: {text}");
+        let summary = run_tk(dir.path(), &["--summary"]);
+        let names = String::from_utf8_lossy(&summary.stdout).into_owned();
+        assert!(names.contains("greet") && names.contains("zh"), "{encoding}: {names}");
+        // the code is not executed if its characters are lost
+        let (code, text) = run("zh");
+        if encoding == "GBK" {
+            assert_eq!(code, Some(1), "{encoding}: {text}");
+            assert!(text.contains("code block of zh has characters that can't be decoded"), "{encoding}: {text}");
+        } else {
+            assert_eq!(code, Some(0), "{encoding}: {text}");
+            assert!(text.contains("你好"), "{encoding}: {text}");
+        }
+    }
+}
