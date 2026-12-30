@@ -17,8 +17,9 @@ pub fn is_command_available() -> bool {
 }
 
 /// Tasks which are available only if `composer.json` has the script. A missing script fails, and other package
-/// managers are not executed after that.
-const SCRIPT_TASKS: &[&str] = &["build", "start", "test", "doc"];
+/// managers are not executed after that. Composer has no build artifacts to clean, and `composer clear-cache` is for
+/// the cache shared by all projects of the user.
+const SCRIPT_TASKS: &[&str] = &["build", "start", "test", "doc", "clean"];
 
 pub fn get_task_command_map() -> HashMap<String, String> {
     let scripts = parse_composer_json().unwrap_or_default().scripts.unwrap_or_default();
@@ -47,7 +48,6 @@ pub fn get_task_command_map() -> HashMap<String, String> {
         task_command_map.insert("start".to_string(), "php spark serve".to_string());
     }
     task_command_map.insert("deps".to_string(), "composer show --tree".to_string());
-    task_command_map.insert("clean".to_string(), "composer clear-cache".to_string());
     task_command_map.insert("outdated".to_string(), "composer outdated".to_string());
     task_command_map.insert("update".to_string(), "composer update".to_string());
     task_command_map.insert("sbom".to_string(), "composer CycloneDX:make-sbom --output-format=json --output-file=application.cdx.json".to_string());

@@ -235,8 +235,8 @@ dependencies too. For a member of a workspace, `package.lock` is next to `worksp
 
 ### Composer
 
-Available. `build`, `start`, `test` and `doc` require the script with the same name in `composer.json`, but `start` is always
-available for Laravel(`artisan`) and CodeIgniter(`spark`).
+Available. `build`, `start`, `test`, `doc` and `clean` require the script with the same name in `composer.json`, but `start` is
+always available for Laravel(`artisan`) and CodeIgniter(`spark`).
 
 Scripts of Composer's events, such as `post-install-cmd`, are not listed. Arguments are passed to the script:
 `tk test --filter=Foo` runs `composer run-script test -- --filter=Foo`.
@@ -298,7 +298,8 @@ Available with the following tools:
 
 * [poe](https://github.com/nat-n/poethepoet): `[tool.poe]` detected in `pyproject.toml`
 * [uv](https://github.com/astral-sh/uv): if `uv.lock` or `[tool.uv]` detected in `pyproject.toml`
-* [Poetry](https://python-poetry.org/): Python packaging and dependency management made easy
+* [Poetry](https://python-poetry.org/): Python packaging and dependency management made easy. `tk clean` removes `dist/`, the
+  output directory of `poetry build`
 * [Invoke](https://www.pyinvoke.org/index.html): a Python library for managing shell-oriented subprocesses and
   organizing executable Python code into CLI-invokable tasks.
 * [pipenv](https://pipenv.pypa.io/en/latest/)

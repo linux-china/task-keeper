@@ -146,10 +146,10 @@ fn test_composer_without_scripts() {
 #[test]
 fn test_composer_with_scripts() {
     let dir = create_project(&[], &["composer"]);
-    let composer_json = r#"{"scripts": {"build": "echo hi", "doc": ["echo a", "echo b"]}}"#;
+    let composer_json = r#"{"scripts": {"build": "echo hi", "doc": ["echo a", "echo b"], "clean": "rm -rf build"}}"#;
     std::fs::write(dir.path().join("composer.json"), composer_json).unwrap();
     let (_, stdout) = run_tk(dir.path(), &["--list"]);
-    for (task, available) in [("build", true), ("doc", true), ("start", false), ("test", false)] {
+    for (task, available) in [("build", true), ("doc", true), ("clean", true), ("start", false), ("test", false)] {
         assert_eq!(stdout.contains(&format!("composer run-script {task}\n")), available, "{task}: {stdout}");
         if available {
             assert_executed(dir.path(), &[task], &format!("composer executed: run-script {task}"));
@@ -477,7 +477,6 @@ fn test_poetry_installed_by_uv() {
             (&["serve"][..], "poetry of uv executed: run serve\n"),
             (&["install"], "poetry of uv executed: install\n"),
             (&["install", "--with", "a b"], "poetry of uv executed: install --with a b\n"),
-            (&["clean"], "poetry of uv executed: cache clear --all .\n"),
             (&["--doctor"], "Success: no problems found, and you are a nice developer :)\n"),
         ] {
             let output = tk_command(dir.path(), args).env("HOME", &home).output().unwrap();
@@ -493,4 +492,61 @@ fn test_poetry_installed_by_uv() {
         assert_eq!(code, 1, "{stdout}");
         assert!(stdout.contains("poetry(https://python-poetry.org/) command not available"), "{stdout}");
     }
+}
+
+/// Only build artifacts of the project are removed, not the cache shared by all projects of the user.
+#[test]
+fn test_poetry_clean() {
+    let dir = create_project(&[], &["poetry"]);
+    let dir = dir.path();
+    std::fs::write(dir.join("pyproject.toml"), "[tool.poetry]\nname = 'demo'\n").unwrap();
+    let (_, stdout) = run_tk(dir, &["--list"]);
+    assert!(stdout.contains("clean : rm -rf dist\n"), "{stdout}");
+    let dist = dir.join("dist");
+    let create_dist = || {
+        std::fs::create_dir_all(dist.join("sub")).unwrap();
+        std::fs::write(dist.join("demo-0.1.0.tar.gz"), "").unwrap();
+    };
+    let executed = "[tk] execute clean from poetry\n";
+
+    create_dist();
+    assert_eq!(run_tk(dir, &["clean"]), (0, executed.to_owned()));
+    assert!(!dist.exists());
+    assert!(dir.join("pyproject.toml").exists());
+    assert_eq!(run_tk(dir, &["clean"]), (0, format!("{executed}[tk] nothing to clean: dist doesn't exist\n")));
+
+    // arguments are never ignored
+    create_dist();
+    let output = tk_command(dir, &["clean", "--all"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("arguments [\"--all\"] are not supported by 'rm -rf dist'"), "{stderr}");
+    assert!(dist.join("demo-0.1.0.tar.gz").exists());
+
+    // files out of the project are kept
+    let shared = dir.join("shared");
+    std::fs::rename(&dist, &shared).unwrap();
+    std::os::unix::fs::symlink(&shared, &dist).unwrap();
+    assert_eq!(run_tk(dir, &["clean"]), (0, executed.to_owned()));
+    assert!(dist.symlink_metadata().is_err());
+    assert!(shared.join("demo-0.1.0.tar.gz").exists());
+
+    // the reason is displayed if it fails
+    std::fs::write(&dist, "").unwrap();
+    let output = tk_command(dir, &["clean"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("dist can't be removed: "), "{output:?}");
+}
+
+/// `composer clear-cache` clears the cache shared by all projects of the user.
+#[test]
+fn test_composer_clean_without_script() {
+    let dir = create_project(&["go.mod", "main.go"], &["composer", "go"]);
+    std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+    let (code, stdout) = run_tk(dir.path(), &["clean"]);
+    assert_eq!((code, stdout.as_str()), (0, "[tk] execute clean from go\ngo executed: clean\n"));
+    std::fs::remove_file(dir.path().join("go.mod")).unwrap();
+    let (code, stdout) = run_tk(dir.path(), &["clean"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!stdout.contains("executed"), "{stdout}");
 }

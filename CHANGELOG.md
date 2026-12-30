@@ -118,6 +118,10 @@
   `no tasks found`. They still aren't listed, except for Yarn 2+ and pnpm 8 or earlier, which don't execute them with `build`
 - Poetry: `tk install` and `tk --doctor` find Poetry installed by `uv tool install poetry` even if `~/.local/bin` is not in
   `PATH`, as for running scripts. If there is another one in `PATH`, `tk install` uses that of uv too, as scripts do
+- **Breaking**: Poetry and Composer: `tk clean` no longer clears the download cache shared by all projects of the user. For
+  Poetry, it removes `dist/`, instead of `poetry cache clear --all .`, which also printed its question endlessly without a
+  terminal, such as in CI. For Composer, it's available only if `composer.json` has the script `clean`. Please execute
+  `poetry cache clear --all .` or `composer clear-cache` directly to clear the cache
 - poe and Poetry: descriptions of tasks are no longer displayed with quotes, such as `"Say hi"`. poe tasks without `help` display
   what they execute, such as `echo a | cat` for `shell` and `lint && test` for `sequence`, instead of `""`
 - poe: private tasks, such as `_build`, are no longer listed, as in `poe --help`. poe refuses to execute them directly, so `tk`
