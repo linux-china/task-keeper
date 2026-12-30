@@ -21,6 +21,9 @@ const GO_TEST_SWITCHES: &[&str] = &[
     "modcacherw", "msan", "n", "race", "short", "trimpath", "v", "work", "x",
 ];
 
+/// Flags of `go get` without value, besides those of `go build`.
+const GO_GET_SWITCHES: &[&str] = &["d", "t", "tool", "u"];
+
 pub fn is_available() -> bool {
     std::env::current_dir()
         .map(|dir| dir.join("go.mod").exists())
@@ -38,8 +41,10 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
     task_command_map.insert("install".to_string(), "go mod download".to_string());
-    task_command_map.insert("compile".to_string(), "go build".to_string());
-    task_command_map.insert("build".to_string(), "go build".to_string());
+    // `go build ./...` discards executables of multiple packages, so it's not used if there is a package to build
+    let build = if has_go_files(dir) { "go build" } else { "go build ./..." };
+    task_command_map.insert("compile".to_string(), build.to_string());
+    task_command_map.insert("build".to_string(), build.to_string());
     if GORELEASER_CONFIG_FILES.iter().any(|file| dir.join(file).exists()) {
         task_command_map.insert(
             "release".to_string(),
@@ -60,8 +65,24 @@ fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
     task_command_map.insert("doc".to_string(), "go doc".to_string());
     task_command_map.insert("clean".to_string(), "go clean".to_string());
     task_command_map.insert("outdated".to_string(), "go list -u -m all".to_string());
-    task_command_map.insert("update".to_string(), "go get -u".to_string());
+    task_command_map.insert("update".to_string(), "go get -u ./...".to_string());
     task_command_map
+}
+
+/// Whether the directory has a package to build. `go build` fails with "no Go files" if all packages are in
+/// subdirectories, such as `cmd/app`, or if there are only tests. Files starting with `_` or `.` are ignored by Go.
+fn has_go_files(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.ends_with(".go")
+            && !name.ends_with("_test.go")
+            && !name.starts_with(['_', '.'])
+            && entry.path().is_file()
+    })
 }
 
 pub fn run_task(
@@ -82,19 +103,22 @@ pub fn run_task(
 
 /// `go list` stops parsing flags at the first module, so arguments are placed before `all`:
 /// `go list -m all -json` fails with "module -json: not a known dependency".
-/// All packages are tested by default, but only those given by users, such as `go test ./pkg -v`.
+/// All packages are used by default, but only those given by users, such as `go test ./pkg -v`.
+/// Flags are placed before `./...` too, except for `go test`: `go build ./... -v` fails with "malformed import path".
 fn place_args<'a>(command_line: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
     if let Some(go_list) = command_line.strip_suffix(" all") {
         return (go_list, [args, &["all"]].concat());
     }
     match command_line.strip_suffix(" ./...") {
-        Some(go_test) if has_packages(args) => (go_test, args.to_vec()),
+        Some(command) if has_packages(command, args) => (command, args.to_vec()),
+        Some(command) if command != "go test" => (command, [args, &["./..."]].concat()),
         _ => (command_line, args.to_vec()),
     }
 }
 
-/// Whether packages are given in arguments of `go test`, which may be placed after flags: `-run TestFoo ./pkg`.
-fn has_packages(args: &[&str]) -> bool {
+/// Whether packages are given in arguments of the command, which may be placed after flags: `-run TestFoo ./pkg`.
+fn has_packages(command: &str, args: &[&str]) -> bool {
+    let is_get = command.starts_with("go get");
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix('-') else {
@@ -106,7 +130,8 @@ fn has_packages(args: &[&str]) -> bool {
             return false;
         }
         let name = flag.strip_prefix("test.").unwrap_or(flag);
-        if !flag.contains('=') && !GO_TEST_SWITCHES.contains(&name) {
+        let is_switch = GO_TEST_SWITCHES.contains(&name) || (is_get && GO_GET_SWITCHES.contains(&name));
+        if !flag.contains('=') && !is_switch {
             args.next();
         }
     }
@@ -136,6 +161,21 @@ mod tests {
     }
 
     #[test]
+    fn test_build_depends_on_go_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("cmd/app")).unwrap();
+        std::fs::create_dir(dir.path().join("dir.go")).unwrap();
+        for file in ["go.mod", "cmd/app/main.go", "app_test.go", "_app.go", ".app.go"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let commands = get_task_command_map_of(dir.path());
+        assert_eq!((&*commands["build"], &*commands["compile"]), ("go build ./...", "go build ./..."));
+        std::fs::write(dir.path().join("app.go"), "package app").unwrap();
+        let commands = get_task_command_map_of(dir.path());
+        assert_eq!((&*commands["build"], &*commands["compile"]), ("go build", "go build"));
+    }
+
+    #[test]
     fn test_place_args() {
         assert_eq!(
             place_args("go list -m all", &["-json"]),
@@ -146,6 +186,34 @@ mod tests {
             ("go list -m", vec!["all"])
         );
         assert_eq!(place_args("go run .", &["./a"]), ("go run .", vec!["./a"]));
+    }
+
+    /// Flags after packages are not supported by `go build` and `go get`.
+    #[test]
+    fn test_place_args_of_build_and_update() {
+        for (command_line, args, all_packages) in [
+            ("go build ./...", &[][..], true),
+            ("go build ./...", &["-v"], true),
+            ("go build ./...", &["-o", "bin/"], true),
+            ("go build ./...", &["-ldflags", "-s -w"], true),
+            ("go build ./...", &["./cmd/app"], false),
+            ("go build ./...", &["-o", "bin/", "./cmd/app"], false),
+            ("go get -u ./...", &[], true),
+            ("go get -u ./...", &["-t"], true),
+            ("go get -u ./...", &["-u=patch"], true),
+            ("go get -u ./...", &["example.com/a"], false),
+            ("go get -u ./...", &["-t", "example.com/a"], false),
+            ("go get -u ./...", &["-tool", "example.com/a@latest"], false),
+        ] {
+            let mut expected = args.to_vec();
+            if all_packages {
+                expected.push("./...");
+            }
+            let command = command_line.strip_suffix(" ./...").unwrap();
+            assert_eq!(place_args(command_line, args), (command, expected), "{command_line} {args:?}");
+        }
+        // the package in the current directory
+        assert_eq!(place_args("go build", &["-v"]), ("go build", vec!["-v"]));
     }
 
     #[test]

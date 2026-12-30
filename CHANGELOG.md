@@ -35,6 +35,10 @@
 - Zed tasks: an invalid task no longer hides the others. It's ignored with a warning, as in VS Code tasks
 - Go: `tk test` runs `go test ./...` instead of `go test`, which ignored tests in subdirectories. If packages are given, only
   they are tested, such as `tk test - ./pkg`, which is required by flags for a single package, such as `-fuzz`
+- Go: `tk build` runs `go build ./...` if there are no Go files in the current directory, such as only `cmd/app/main.go`,
+  instead of failing with `no Go files`
+- Go: `tk update` runs `go get -u ./...` instead of `go get -u`, which ignored dependencies of packages in subdirectories, and
+  failed if there are no Go files in the current directory. If packages are given, only they are updated
 - Go: `tk start` runs `go run .` instead of `go run main.go`, which failed if the main package has other files
 - Composer: `build`, `start`, `test` and `doc` are available only if `composer.json` has the script, as for npm. A missing
   script failed, so `tk build` didn't build the Go, CMake, Swift etc. project in the same directory. `start` of Laravel and

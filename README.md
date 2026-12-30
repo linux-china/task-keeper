@@ -168,7 +168,7 @@ then you can run `e mvn spring-boot:run` to run your project.
 * outdated: display outdated dependencies `go list -u -m all`. All package managers of the project are executed, even if one of
   them fails, because npm, pnpm, Yarn 1, Bundler and Hex exit with 1 if there are outdated dependencies. The exit code of `tk` is
   that of the first failure
-* update: update outdated dependencies `go get -u`
+* update: update outdated dependencies `go get -u ./...`
 * add dependency: `tk add dependency` or `tk -D add dependency` or `tk --runner=npm add dependency`
 
 **Attention**: if package manager's task name is in a task runner, and task keeper will not execute package manager's
