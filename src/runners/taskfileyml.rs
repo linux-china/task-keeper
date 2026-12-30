@@ -4,7 +4,8 @@ use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use regex::Regex;
-use which::which;
+use std::sync::OnceLock;
+use which::{which, which_all};
 
 /// File names supported by go-task, in its order of precedence
 const TASK_FILES: [&str; 8] = [
@@ -121,13 +122,35 @@ fn is_variable(arg: &str) -> bool {
     })
 }
 
+/// `go-task`, or the first `task` in PATH that is not Taskwarrior, whose command has the same name.
 fn get_go_task_command() -> Option<String> {
-    if let Ok(path) = which("go-task") {
-        Some(path.to_str().unwrap().to_owned())
-    } else if let Ok(path) = which("task") {
-        Some(path.to_str().unwrap().to_owned())
-    } else {
-        None
+    // PATH is not changed after the first call, and the version is checked only once
+    static COMMAND: OnceLock<Option<String>> = OnceLock::new();
+    COMMAND
+        .get_or_init(|| {
+            let path = which("go-task").ok().or_else(|| {
+                which_all("task").ok()?.find(|path| {
+                    // it's go-task if the version is unknown, so that the reason is displayed if it can't list tasks
+                    !capture_command_output(&path.to_string_lossy(), &["--version"])
+                        .is_ok_and(|output| is_taskwarrior_version(&String::from_utf8_lossy(&output.stdout)))
+                })
+            })?;
+            Some(path.to_str().unwrap().to_owned())
+        })
+        .clone()
+}
+
+/// Check whether the output of `task --version` is from Taskwarrior, which prints only the version, such as `2.6.2`.
+///
+/// So does go-task since 3.43.0, but it printed `Task version: v3.42.1 (h1:...)` before, and the latest version of
+/// Taskwarrior is 3.6.0. Other arguments can't be used to tell them apart: Taskwarrior takes them as a filter of its
+/// tasks, asks to create `~/.taskrc`, and executes hooks.
+fn is_taskwarrior_version(output: &str) -> bool {
+    const FIRST_GO_TASK: (u32, u32) = (3, 43);
+    let mut numbers = output.trim().split('.').map_while(|number| number.parse::<u32>().ok());
+    match (numbers.next(), numbers.next()) {
+        (Some(major), Some(minor)) => (major, minor) < FIRST_GO_TASK,
+        _ => false,
     }
 }
 
@@ -146,6 +169,29 @@ mod tests {
     fn test_parse() {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
+        }
+    }
+
+    #[test]
+    fn test_is_taskwarrior_version() {
+        for output in ["2.6.2\n", "3.0.2\n", "3.4.2\n", "3.6.0\n", "2.6.0.beta1\n"] {
+            assert!(is_taskwarrior_version(output), "{output}");
+        }
+        for output in [
+            // go-task
+            "Task version: 2.8.1\n",
+            "Task version: v3.4.2 (h1:DRATD5qavWC5FqpopJ/JcCelOMakFtGS7CubdZ/FiQY=)\n",
+            "Task version: v3.42.1 (h1:HOaFbZGLOrAy2V/dLsX2rGJZVG2Qx6268KUIAIXdNE4=)\n",
+            "3.43.1\n",
+            "3.55.0\n",
+            "3.55.0+1a2b3c4.dirty\n",
+            "4.0.0\n",
+            // unknown
+            "",
+            "v3.6.0\n",
+            "3\n",
+        ] {
+            assert!(!is_taskwarrior_version(output), "{output}");
         }
     }
 

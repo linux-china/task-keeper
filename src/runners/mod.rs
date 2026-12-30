@@ -86,7 +86,10 @@ pub const RUNNERS: &'static [Runner] = &[
                 .with_hint(", please use `uv tool install --python 3.11 invoke` to install"),
         ),
     Runner::new("task", taskfileyml::is_available, taskfileyml::list_tasks)
-        .requires(Tool::new("task", "https://taskfile.dev", taskfileyml::is_command_available)),
+        .requires(
+            Tool::new("task", "https://taskfile.dev", taskfileyml::is_command_available)
+                .with_hint(". `task` of Taskwarrior can't run it"),
+        ),
     Runner::new("cargo-make", makefiletoml::is_available, makefiletoml::list_tasks)
         .requires(Tool::new("cargo-make", "https://github.com/sagiegurari/cargo-make", makefiletoml::is_command_available)),
     Runner::new("just", justfile::is_available, justfile::list_tasks)

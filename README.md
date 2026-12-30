@@ -363,6 +363,8 @@ Task options and params are available as `{{.CLI_ARGS}}`, and leading `NAME=valu
 All file names of go-task are supported, such as `taskfile.yml` and `Taskfile.dist.yml`. Wildcard tasks are supported too:
 `tk start:web` runs the task `start:*`, if no task runner has a task named `start:web`.
 
+The command is `go-task`, or `task` if it's not found. `task` of [Taskwarrior](https://taskwarrior.org/) is ignored.
+
 ### Amber - Amberfile
 
 ```

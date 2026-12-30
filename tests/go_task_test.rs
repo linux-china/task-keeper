@@ -1,4 +1,4 @@
-//! File names and wildcard tasks of go-task
+//! File names and wildcard tasks of go-task, and Taskwarrior, whose command is `task` too
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -30,16 +30,27 @@ printf task; for arg in \"$@\"; do printf '[%s]' \"$arg\"; done; echo
 fi
 ";
 
+/// Behaves like Taskwarrior 2.6.2 without `~/.taskrc`: only `--version` without other arguments is not a filter.
+const FAKE_TASKWARRIOR: &str = "#!/bin/sh
+if [ \"$*\" = --version ]; then echo 2.6.2; exit; fi
+echo \"$*\" >> taskwarrior.log
+echo 'Cannot proceed without rc file.'
+exit 2
+";
+
+fn install(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn create_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let project = tempfile::tempdir().unwrap();
     for (file, content) in files {
         std::fs::write(project.path().join(file), content).unwrap();
     }
-    std::fs::create_dir(project.path().join("bin")).unwrap();
     // `go-task` is preferred to `task`, which may be installed in /usr/bin
-    let tool = project.path().join("bin/go-task");
-    std::fs::write(&tool, FAKE_GO_TASK).unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    install(&project.path().join("bin/go-task"), FAKE_GO_TASK);
     project
 }
 
@@ -113,9 +124,68 @@ fn test_wildcard_tasks() {
 #[test]
 fn test_exact_name_takes_precedence() {
     let project = create_project(&[("Taskfile.yml", ""), ("package.json", r#"{"scripts": {"start:web": "vite"}}"#)]);
-    let npm = project.path().join("bin/npm");
-    std::fs::write(&npm, "#!/bin/sh\necho npm\n").unwrap();
-    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    install(&project.path().join("bin/npm"), "#!/bin/sh\necho npm\n");
     assert_eq!(task_outputs(&run_tk(project.path(), &["start:web"])), ["npm"]);
     assert_eq!(task_outputs(&run_tk(project.path(), &["-r", "task", "start:web"])), ["task[start:web]"]);
+}
+
+/// go-task is not installed, so its tasks are not available, but it's not a failure of `Taskfile.yml`.
+#[test]
+fn test_taskwarrior_is_not_go_task() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("Taskfile.yml"), "").unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+    install(&dir.join("bin/task"), FAKE_TASKWARRIOR);
+    install(&dir.join("bin/cargo"), "#!/bin/sh\necho \"cargo $*\"\n");
+    // go-task may be installed in /usr/bin, and /bin may be a link to it
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("PATH", dir.join("bin"))
+            .env_remove("TK_TASK_ID")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let missing = "task(https://taskfile.dev) command not available for Taskfile.yml. `task` of Taskwarrior can't run it";
+    for args in [&["clean"][..], &["--list"], &["--doctor"]] {
+        let output = run(args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(missing), "{args:?}: {output:?}");
+        assert!(!stdout.contains("failed to list tasks"), "{args:?}: {output:?}");
+        assert_eq!(output.status.success(), args != ["--doctor"], "{args:?}: {output:?}");
+        assert_eq!(stdout.contains("\ncargo clean\n"), args == ["clean"], "{args:?}: {output:?}");
+    }
+    // Taskwarrior would ask to create `~/.taskrc`, or execute hooks
+    assert!(!dir.join("taskwarrior.log").exists());
+}
+
+/// Taskwarrior is before go-task in PATH, and the command of both is `task`.
+#[test]
+fn test_go_task_after_taskwarrior() {
+    // the outputs of `--version` of go-task before and since 3.43.0
+    for version in ["Task version: v3.4.2 (h1:DRATD5qavWC5FqpopJ/JcCelOMakFtGS7CubdZ/FiQY=)", "3.55.0"] {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        std::fs::write(dir.join("Taskfile.yml"), "").unwrap();
+        install(&dir.join("bin/task"), FAKE_TASKWARRIOR);
+        let go_task = FAKE_GO_TASK
+            .replacen("#!/bin/sh\n", &format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit; fi\n"), 1);
+        install(&dir.join("go/task"), &go_task);
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .arg("hello")
+            .current_dir(dir)
+            .env("HOME", dir)
+            // `cat` of the stub is from /bin
+            .env("PATH", format!("{}:{}:/bin", dir.join("bin").display(), dir.join("go").display()))
+            .env_remove("TK_TASK_ID")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(task_outputs(&output), ["task[hello]"], "{version}");
+        assert!(!dir.join("taskwarrior.log").exists(), "{version}");
+    }
 }

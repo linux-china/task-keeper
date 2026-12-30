@@ -57,6 +57,8 @@
   `Taskfile.yml` and `Taskfile.yaml`
 - go-task: run wildcard tasks, such as `tk start:web` for the task `start:*`, instead of `no tasks found`. A task with the
   exact name takes precedence, even if it's from another runner
+- go-task: don't take `task` of Taskwarrior as go-task, which failed to list tasks, so `tk clean` was refused for other
+  projects in the same directory. go-task is reported as not available now, or used if it's after Taskwarrior in PATH
 - rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
   `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
   detected, because Grunt doesn't support it
