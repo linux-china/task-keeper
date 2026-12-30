@@ -4,7 +4,7 @@ use crate::command_utils::{
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use error_stack::{Report, ResultExt};
+use error_stack::{IntoReport, Report, ResultExt};
 use logos::Logos;
 use std::collections::HashMap;
 use std::io::prelude::*;
@@ -17,11 +17,36 @@ pub fn is_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let readme_md = std::env::current_dir()
+    Ok(parse_tasks(&read_readme()?.0))
+}
+
+/// Text of README.md, and whether characters are lost, see `decode_text`.
+fn read_readme() -> Result<(String, bool), Report<KeeperError>> {
+    std::env::current_dir()
         .map(|dir| dir.join("README.md"))
-        .and_then(std::fs::read_to_string)
-        .change_context(KeeperError::InvalidReadmeMd)?;
-    Ok(parse_tasks(&readme_md))
+        .and_then(std::fs::read)
+        .map(decode_text)
+        .change_context(KeeperError::InvalidReadmeMd)
+}
+
+/// Decode UTF-8, or UTF-16 with BOM, which is written by `>` of Windows PowerShell. README.md is a document, so other
+/// encodings, such as GBK, are not an error: invalid characters are replaced by U+FFFD, and `true` is returned.
+fn decode_text(bytes: Vec<u8>) -> (String, bool) {
+    let to_u16: fn([u8; 2]) -> u16 = match bytes[..] {
+        [0xFF, 0xFE, ..] => u16::from_le_bytes,
+        [0xFE, 0xFF, ..] => u16::from_be_bytes,
+        _ => {
+            return match String::from_utf8(bytes) {
+                Ok(text) => (text, false),
+                Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
+            };
+        }
+    };
+    let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|unit| to_u16([unit[0], unit[1]])).collect();
+    match String::from_utf16(&units) {
+        Ok(text) => (text, false),
+        Err(_) => (String::from_utf16_lossy(&units), true),
+    }
 }
 
 fn parse_tasks(readme_md: &str) -> Vec<Task> {
@@ -190,13 +215,22 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let tasks = list_tasks()?;
+    let (readme_md, is_lossy) = read_readme()?;
+    let tasks = parse_tasks(&readme_md);
     let task = tasks
         .iter()
         .find(|t| t.name == task)
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
     let runner2 = task.runner2.clone().unwrap_or("sh".to_owned());
     let code_block = task.code_block.clone().unwrap_or("".to_string());
+    if is_lossy && code_block.contains(char::REPLACEMENT_CHARACTER) {
+        // it's not the code written by the user, such as another path for `rm`
+        return Err(KeeperError::FailedToRunTasks(format!(
+            "code block of {} has characters that can't be decoded. Please save README.md as UTF-8",
+            task.name
+        ))
+        .into_report());
+    }
     // global options are those of the engine, and arguments after `-` or the file are passed to the code
     if runner2 == "node" {
         run_command_with_input("node", &[global_args, &["-"], task_args].concat(), &code_block, verbose)
@@ -364,6 +398,25 @@ mod tests {
             tasks,
             vec![("db:migrate", "echo MIGRATE"), ("db:drop", "echo DROP"), ("部署", "echo DEPLOY")]
         );
+    }
+
+    #[test]
+    fn test_decode_text() {
+        let text = "# 项目 🚀\n";
+        assert_eq!(decode_text(text.into()), (text.to_owned(), false));
+        // U+FFFD written by the user is not an invalid character
+        assert_eq!(decode_text("\u{FFFD}".into()), ("\u{FFFD}".to_owned(), false));
+        for (bom, to_bytes) in [([0xFF, 0xFE], u16::to_le_bytes as fn(u16) -> [u8; 2]), ([0xFE, 0xFF], u16::to_be_bytes)] {
+            let encode = |units: &[u16]| [&bom[..], &units.iter().flat_map(|unit| to_bytes(*unit)).collect::<Vec<u8>>()].concat();
+            let units: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(decode_text(encode(&units)), (text.to_owned(), false));
+            // a surrogate without the other half
+            assert_eq!(decode_text(encode(&[0x61, 0xD83D, 0x62])), ("a\u{FFFD}b".to_owned(), true));
+        }
+        // `项目` in GBK
+        let (text, is_lossy) = decode_text(b"# \xCF\xEE\xC4\xBF\ntext".to_vec());
+        assert!(is_lossy && text.starts_with("# \u{FFFD}") && text.ends_with("\ntext"), "{text}");
+        assert_eq!(decode_text(vec![]), (String::new(), false));
     }
 
     #[test]

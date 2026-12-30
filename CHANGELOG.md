@@ -18,6 +18,9 @@
   `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8
 - Fix panic if a task or `tk -- <command>` is executed in a directory that has been deleted
+- Fix package managers refused if README.md is not UTF-8, such as GBK or UTF-16: `tk build` failed with
+  `tasks of markdown can't be listed`. Its tasks are listed too, but a code block with characters that can't be decoded is not
+  executed
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
