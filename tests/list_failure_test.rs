@@ -273,3 +273,27 @@ fn test_readme_not_utf8() {
         }
     }
 }
+
+/// npm ignores scripts that are not strings, which are used as comments, and other scripts work as usual.
+#[test]
+fn test_package_json_with_comments_in_scripts() {
+    let package_json = r#"{"scripts": {"//": ["Scripts of the project"], "greet": "echo hi"}}"#;
+    let files = &[("package.json", package_json), ("Cargo.toml", "")];
+    let dir = create_project(files, "fake-bin/npm", "", "", 0);
+    for command in ["npm", "cargo"] {
+        let script = format!("#!/bin/sh\necho \"{command} executed: $*\"\n");
+        let path = dir.path().join("fake-bin").join(command);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (task, expected) in [("greet", "npm executed: run greet"), ("build", "cargo executed: build")] {
+        let output = run_tk(dir.path(), &[task]);
+        let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains(expected), "{text}");
+    }
+    let text = list_tasks(dir.path());
+    assert!(!text.contains("TK-202001") && !text.contains("-- //"), "{text}");
+    let summary = run_tk(dir.path(), &["--summary"]);
+    assert_eq!(String::from_utf8_lossy(&summary.stdout), "greet hello\n");
+}
