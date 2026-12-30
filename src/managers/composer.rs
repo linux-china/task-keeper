@@ -1,4 +1,5 @@
 use crate::command_utils::{run_command_line_with_args, CommandOutput};
+use crate::common::parse_composer_json;
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -15,14 +16,23 @@ pub fn is_command_available() -> bool {
     which("composer").is_ok()
 }
 
+/// Tasks which are available only if `composer.json` has the script. A missing script fails, and other package
+/// managers are not executed after that.
+const SCRIPT_TASKS: &[&str] = &["build", "start", "test", "doc"];
+
 pub fn get_task_command_map() -> HashMap<String, String> {
+    let scripts = parse_composer_json().unwrap_or_default().scripts.unwrap_or_default();
     let mut task_command_map = HashMap::new();
     task_command_map.insert("install".to_string(), "composer install".to_string());
     task_command_map.insert(
         "compile".to_string(),
         "composer check-platform-reqs".to_string(),
     );
-    task_command_map.insert("build".to_string(), "composer run-script build".to_string());
+    for task in SCRIPT_TASKS {
+        if scripts.contains_key(*task) {
+            task_command_map.insert(task.to_string(), format!("composer run-script {}", task));
+        }
+    }
     // laravel
     if current_dir()
         .map(|dir| dir.join("artisan").exists())
@@ -35,12 +45,8 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     {
         // CodeIgniter4
         task_command_map.insert("start".to_string(), "php spark serve".to_string());
-    } else {
-        task_command_map.insert("start".to_string(), "composer run-script start".to_string());
     }
-    task_command_map.insert("test".to_string(), "composer run-script test".to_string());
     task_command_map.insert("deps".to_string(), "composer show --tree".to_string());
-    task_command_map.insert("doc".to_string(), "composer doc".to_string());
     task_command_map.insert("clean".to_string(), "composer clear-cache".to_string());
     task_command_map.insert("outdated".to_string(), "composer outdated".to_string());
     task_command_map.insert("update".to_string(), "composer update".to_string());

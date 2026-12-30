@@ -58,6 +58,56 @@ fn test_go() {
     }
 }
 
+/// Tasks without a script in `composer.json` fail, so other package managers must not be blocked by them.
+#[test]
+fn test_composer_without_scripts() {
+    for composer_json in ["{}", r#"{"scripts": {}}"#, r#"{"scripts": {"hello": "echo hi", "post-build": "echo hi"}}"#] {
+        let dir = create_project(&["go.mod", "main.go"], &["composer", "go"]);
+        std::fs::write(dir.path().join("composer.json"), composer_json).unwrap();
+        for (task, command) in [
+            ("build", "go executed: build"),
+            ("start", "go executed: run ."),
+            ("test", "go executed: test ./..."),
+            ("doc", "go executed: doc"),
+        ] {
+            let (code, stdout) = run_tk(dir.path(), &[task]);
+            assert_eq!((code, stdout), (0, format!("[tk] execute {task} from go\n{command}\n")), "{composer_json}");
+        }
+        // tasks without scripts are still executed by both
+        let (code, stdout) = run_tk(dir.path(), &["update"]);
+        assert_eq!(code, 0, "{stdout}");
+        assert!(stdout.contains("\ncomposer executed: update\n"), "{stdout}");
+        assert!(stdout.contains("\ngo executed: get -u"), "{stdout}");
+    }
+}
+
+#[test]
+fn test_composer_with_scripts() {
+    let dir = create_project(&[], &["composer"]);
+    let composer_json = r#"{"scripts": {"build": "echo hi", "doc": ["echo a", "echo b"]}}"#;
+    std::fs::write(dir.path().join("composer.json"), composer_json).unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    for (task, available) in [("build", true), ("doc", true), ("start", false), ("test", false)] {
+        assert_eq!(stdout.contains(&format!("composer run-script {task}\n")), available, "{task}: {stdout}");
+        if available {
+            assert_executed(dir.path(), &[task], &format!("composer executed: run-script {task}"));
+        } else {
+            let (code, stdout) = run_tk(dir.path(), &[task]);
+            assert_eq!(code, 1, "{stdout}");
+            assert!(!stdout.contains("executed"), "{stdout}");
+        }
+    }
+}
+
+#[test]
+fn test_composer_start_of_frameworks() {
+    for (file, command) in [("artisan", "php executed: artisan serve"), ("spark", "php executed: spark serve")] {
+        let dir = create_project(&[file], &["composer", "php"]);
+        std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
+        assert_executed(dir.path(), &["start"], command);
+    }
+}
+
 #[test]
 fn test_bazel() {
     for file in ["MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE", "BUILD.bazel", "BUILD"] {

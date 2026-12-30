@@ -237,7 +237,8 @@ Available. Please install `cargo-tree`, `cargo-outdated`.
 
 ### Composer
 
-Available
+Available. `build`, `start`, `test` and `doc` require the script with the same name in `composer.json`, but `start` is always
+available for Laravel(`artisan`) and CodeIgniter(`spark`).
 
 ### Bundler
 

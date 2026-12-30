@@ -1,17 +1,10 @@
 use crate::command_utils::{run_command, CommandOutput};
+use crate::common::parse_composer_json;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use error_stack::{Report, ResultExt};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use error_stack::Report;
 use which::which;
-
-#[derive(Serialize, Deserialize, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-struct ComposerJson {
-    pub scripts: Option<BTreeMap<String, serde_json::value::Value>>,
-}
 
 pub fn is_available() -> bool {
     std::env::current_dir()
@@ -42,16 +35,6 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
             })
             .unwrap_or_else(|| vec![])
     })
-}
-
-fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
-    std::env::current_dir()
-        .map(|dir| dir.join("composer.json"))
-        .map(|path| std::fs::read_to_string(path).unwrap_or("{}".to_owned()))
-        .change_context(KeeperError::InvalidComposerJson)
-        .and_then(|data| {
-            serde_json::from_str::<ComposerJson>(&data).change_context(KeeperError::InvalidComposerJson)
-        })
 }
 
 pub fn run_task(

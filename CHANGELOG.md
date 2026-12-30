@@ -36,6 +36,9 @@
 - Go: `tk test` runs `go test ./...` instead of `go test`, which ignored tests in subdirectories. If packages are given, only
   they are tested, such as `tk test - ./pkg`, which is required by flags for a single package, such as `-fuzz`
 - Go: `tk start` runs `go run .` instead of `go run main.go`, which failed if the main package has other files
+- Composer: `build`, `start`, `test` and `doc` are available only if `composer.json` has the script, as for npm. A missing
+  script failed, so `tk build` didn't build the Go, CMake, Swift etc. project in the same directory. `start` of Laravel and
+  CodeIgniter is not changed
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them

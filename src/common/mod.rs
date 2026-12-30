@@ -29,6 +29,23 @@ pub fn parse_package_json() -> core::result::Result<PackageJson, Report<KeeperEr
     serde_json::from_str::<PackageJson>(&content).change_context(KeeperError::InvalidPackageJson)
 }
 
+#[derive(Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerJson {
+    /// a command, or an array of commands
+    pub scripts: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+pub fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
+    std::env::current_dir()
+        .map(|dir| dir.join("composer.json"))
+        .map(|path| fs::read_to_string(path).unwrap_or("{}".to_owned()))
+        .change_context(KeeperError::InvalidComposerJson)
+        .and_then(|data| {
+            serde_json::from_str::<ComposerJson>(&data).change_context(KeeperError::InvalidComposerJson)
+        })
+}
+
 pub fn get_npm_command(package_json: &PackageJson) -> &'static str {
     if let Some(package_manager) = &package_json.package_manager {
         return if package_manager.starts_with("yarn") {
