@@ -5,10 +5,18 @@ use crate::task;
 use error_stack::Report;
 use which::which;
 
+/// File names supported by rake. It prefers `rakefile` if both exist, but `Rakefile` is found as `rakefile` too if the
+/// file system ignores case, as on macOS, so the usual name is the first one to display.
+const TASK_FILES: [&str; 4] = ["Rakefile", "rakefile", "Rakefile.rb", "rakefile.rb"];
+
+/// Find the task file in the current directory.
+pub fn find_task_file() -> Option<&'static str> {
+    let dir = std::env::current_dir().ok()?;
+    TASK_FILES.into_iter().find(|name| dir.join(name).exists())
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("Rakefile").exists() || dir.join("rakefile").exists())
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

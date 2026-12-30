@@ -127,6 +127,17 @@ fn is_project_root(dir: &Path) -> bool {
         })
 }
 
+/// Find the first of the names that exists in the current directory, ignoring case of ASCII letters.
+///
+/// The given name is returned, even if the case of the file is different.
+pub fn find_file_ignore_case(names: &[&'static str]) -> Option<&'static str> {
+    let files: Vec<String> = fs::read_dir(std::env::current_dir().ok()?)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.iter().copied().find(|name| files.iter().any(|file| file.eq_ignore_ascii_case(name)))
+}
+
 /// Parse tasks of an editor one by one, so that an invalid task doesn't affect the others.
 ///
 /// The invalid ones are ignored, and their errors are returned.

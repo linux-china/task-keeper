@@ -153,7 +153,8 @@ fn test_markdown() {
         ("kotlin", "```kotlin {#kotlin}"),
     ];
     let readme = blocks.map(|(name, info)| format!("{}\ncode of {}\n```\n", info, name)).concat()
-        + "```shell {#sh}\nprintf '[%s]' \"$-\" \"$@\"\n```\n";
+        + "```shell {#sh}\nprintf '[%s]' \"$-\" \"$@\"\n```\n"
+        + "```bash {#bash}\n$ args=(\"$@\")\n$ [[ -n $BASH_VERSION ]] && printf '[%s]' \"$-\" \"${args[@]}\"\n```\n";
     let project = create_project("README.md", &readme);
     let run = |task: &str, args: &[&str]| run(project.path(), "markdown", &[&[task], args].concat());
     // `--global` is an option of the engine, and others are arguments of the code
@@ -171,10 +172,12 @@ fn test_markdown() {
     let file = output.strip_prefix("jbang[run][--global][").unwrap();
     assert!(file.ends_with(".kt][--name][a  b][$HOME;*]\n"), "{}", output);
 
-    let output = task_output(&run("sh", &["--name", "a  b", "--", "-u"]));
-    let (flags, args) = output[1..].split_once(']').unwrap();
-    assert!(flags.contains('e') && flags.contains('u'), "{}", output);
-    assert_eq!(args, "[--name][a  b]");
+    for shell in ["sh", "bash"] {
+        let output = task_output(&run(shell, &["--name", "a  b", "--", "-u"]));
+        let (flags, args) = output[1..].split_once(']').unwrap();
+        assert!(flags.contains('e') && flags.contains('u'), "{}", output);
+        assert_eq!(args, "[--name][a  b]");
+    }
 }
 
 #[test]

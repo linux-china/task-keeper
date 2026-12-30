@@ -1,16 +1,25 @@
 use crate::command_utils::{
     capture_command_output, ensure_tasks_listed, listing_failed, run_command, CommandOutput,
 };
+use crate::common::find_file_ignore_case;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use error_stack::Report;
 use which::which;
 
+/// File names supported by Grunt, in its order of precedence. Their case is ignored. Those of languages that are
+/// hardly used, such as `Gruntfile.iced`, are omitted.
+const TASK_FILES: &[&str] =
+    &["Gruntfile.js", "Gruntfile.babel.js", "Gruntfile.coffee", "Gruntfile.ts", "Gruntfile.cjs"];
+
+/// Find the task file in the current directory, which is the one used by Grunt.
+pub fn find_task_file() -> Option<&'static str> {
+    find_file_ignore_case(TASK_FILES)
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("Gruntfile.js").exists() || dir.join("Gruntfile").exists())
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

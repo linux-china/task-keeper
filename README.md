@@ -67,7 +67,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
 * just(justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
-* Rakefile(rake): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
+* rake(Rakefile, Rakefile.rb): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
 * invoke(tasks.py): https://www.pyinvoke.org/
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/
 * cargo-make(Makefile.toml):  https://github.com/sagiegurari/cargo-make
@@ -89,8 +89,8 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * nur: a task runner based on nu shell https://github.com/ddanier/nur
 * cargo-xtask: https://github.com/linux-china/xtask-demo
 * go-xtask: https://github.com/linux-china/xtask-go-demo
-* grunt: https://gruntjs.com/
-* gulp: https://gulpjs.com/
+* grunt(Gruntfile.js, Gruntfile.coffee etc.): https://gruntjs.com/
+* gulp(gulpfile.js, gulpfile.mjs, gulpfile.ts, gulpfile.babel.js etc.): https://gulpjs.com/
 
 ### Bun Shell - Taskfile.ts
 
@@ -404,7 +404,8 @@ curl https://httpbin.org/ip
 The task name runs up to a blank or `}`, so names such as `{#db:migrate}` and `{#docs.build}` are supported. Separate
 classes and attributes with a space: `{#task_name .deno desc="my task"}`.
 
-Now only `shell`, `sh`, `javascript` and `typescript` are supported.
+Now only `shell`, `sh`, `bash`, `javascript` and `typescript` are supported. `bash` blocks are run by `bash`, and those of
+`shell` and `sh` by `sh`.
 
 Run JavaScript/TypeScript by `node`, `deno` or `bun`:
 
@@ -430,7 +431,7 @@ Arguments are passed to the task, or refused with an error if it's impossible, b
   `npm run build -- --watch`. They are refused if the command line is not a single command, such as `a | b` or `a && b`, and
   by VS Code tasks that only run `dependsOn`. Dependencies don't get them
 * Code blocks of README.md: `$1`, `$2` and `$@` in shell, `process.argv` in Node.js and Bun, `Deno.args` in Deno, and arguments
-  of `main` in Java. Global options are those of `sh`, `node`, `deno run`, `bun run` or `jbang run`, such as
+  of `main` in Java. Global options are those of `sh`, `bash`, `node`, `deno run`, `bun run` or `jbang run`, such as
   `tk hello -- --allow-net` for Deno
 * Taskfile.ts: arguments of the function, such as `export async function hello(name: string)` for `tk hello - Jackie`
 * Amberfile: arguments of the function, whose type should be `Text`

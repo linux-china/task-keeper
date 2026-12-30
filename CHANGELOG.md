@@ -50,6 +50,10 @@
   `Taskfile.yml` and `Taskfile.yaml`
 - go-task: run wildcard tasks, such as `tk start:web` for the task `start:*`, instead of `no tasks found`. A task with the
   exact name takes precedence, even if it's from another runner
+- rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
+  `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
+  detected, because Grunt doesn't support it
+- Markdown: support `bash` code blocks in README.md, which are run by `bash` instead of `sh`
 - just: support recipes in nested modules, such as `tk a::c::deep`, and aliases, such as `tk b` for `alias b := build`,
   instead of `no tasks found`
 - just: private recipes and aliases, such as `_setup` or those with `[private]`, are no longer listed, as in `just --list`.
