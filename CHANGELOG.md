@@ -30,6 +30,12 @@
 - Pass arguments, such as `tk hello --name x`, to VS Code, Zed, Fleet and Procfile tasks, code blocks in README.md, and
   functions of `Taskfile.ts` and Amberfile, instead of ignoring them. They are refused with an error if it's impossible, such
   as for the command line `a | b`
+- Zed tasks: an invalid task no longer hides the others. It's ignored with a warning, as in VS Code tasks
+- Go: `tk test` runs `go test ./...` instead of `go test`, which ignored tests in subdirectories. If packages are given, only
+  they are tested, such as `tk test - ./pkg`, which is required by flags for a single package, such as `-fuzz`
+- Go: `tk start` runs `go run .` instead of `go run main.go`, which failed if the main package has other files
+- Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
+- requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
   `.env` has `PORT=8000`, and secrets from CI are kept. Variables such as `PATH` can't be changed by `.env` any more. `sq` and

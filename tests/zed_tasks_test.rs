@@ -147,3 +147,25 @@ fn test_variables_of_editor() {
         assert_eq!(task_output(&output, task), "/project/lib/out\n", "{}", task);
     }
 }
+
+#[test]
+fn test_invalid_task_does_not_affect_others() {
+    let (_dir, root) = create_project(serde_json::json!([
+        {"label": "invalid", "command": "echo", "args": "x"},
+        {"label": "valid", "command": "echo hello"}
+    ]));
+    let warning = "[tk] Warning: task 'invalid' of .zed/tasks.json is ignored: ";
+    let output = command(&root, "valid").output().unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(task_output(&output, "valid"), "hello\n");
+    // only once, although the file is parsed to find the task and to run it
+    assert_eq!(String::from_utf8_lossy(&output.stderr).matches(warning).count(), 1, "{:?}", output);
+    let output = command(&root, "--list").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("valid") && !stdout.contains("invalid"), "{}", stdout);
+    // the reason is displayed if the invalid one is executed
+    let output = command(&root, "invalid").output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{:?}", output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(warning) && stderr.contains("no tasks found: invalid"), "{}", stderr);
+}

@@ -2,7 +2,7 @@ use crate::command_utils::{
     append_args, exit_code, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
     split_command_line, CommandOutput, SigpipeIgnoredGuard,
 };
-use crate::common::{get_npm_command, parse_package_json, PackageJson};
+use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -463,15 +463,8 @@ fn parse_tasks_json() -> Result<Vec<VSTask>, Report<KeeperError>> {
         .map(|path| std::fs::read_to_string(path).unwrap_or("{}".to_owned()))
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
     let (tasks, errors) = parse_tasks(&data)?;
-    if !errors.is_empty() {
-        // the file is parsed again to run a task
-        static WARNING: Once = Once::new();
-        WARNING.call_once(|| {
-            for error in errors {
-                eprintln!("{} {}", "[tk] Warning:".bold().yellow(), error);
-            }
-        });
-    }
+    static WARNING: Once = Once::new();
+    warn_once(&WARNING, &errors);
     Ok(tasks)
 }
 
@@ -481,19 +474,7 @@ fn parse_tasks(data: &str) -> Result<(Vec<VSTask>, Vec<String>), Report<KeeperEr
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
     let tasks_json = serde_json::from_value::<TasksJson>(json_value)
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
-    let mut tasks = vec![];
-    let mut errors = vec![];
-    for (index, value) in tasks_json.tasks.unwrap_or_default().into_iter().enumerate() {
-        let name = match value["label"].as_str() {
-            Some(label) => format!("'{}'", label),
-            None => format!("#{}", index + 1),
-        };
-        match serde_json::from_value::<VSTask>(value) {
-            Ok(task) => tasks.push(task),
-            Err(e) => errors.push(format!("task {} of .vscode/tasks.json is ignored: {}", name, e)),
-        }
-    }
-    Ok((tasks, errors))
+    Ok(parse_editor_tasks(tasks_json.tasks.unwrap_or_default(), ".vscode/tasks.json"))
 }
 
 fn find_task<'a>(tasks: &'a [VSTask], label: &str) -> Option<&'a VSTask> {

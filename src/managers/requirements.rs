@@ -15,32 +15,33 @@ pub fn is_available() -> bool {
 }
 
 pub fn is_command_available() -> bool {
-    which("pip").is_ok()
+    is_uv_used() || which("pip").is_ok()
+}
+
+/// `uv pip` requires a virtual environment, and `pip` may not be installed in that created by uv.
+fn is_uv_used() -> bool {
+    let has_venv = std::env::current_dir()
+        .map(|dir| dir.join(".venv").exists())
+        .unwrap_or(false);
+    has_venv && which("uv").is_ok()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
-    let mut command = "pip".to_owned();
-    let uv_env = std::env::current_dir()
-        .map(|dir| dir.join("requirements.txt").exists() && dir.join(".venv").exists())
-        .unwrap_or(false);
-    if uv_env && which("uv").is_ok() {
-        command = "uv pip".to_string();
-        task_command_map.insert("deps".to_string(), "uv pip list".to_owned());
+    let (command, deps, outdated) = if is_uv_used() {
+        ("uv pip", "uv pip list", "uv pip list --outdated")
     } else {
-        task_command_map.insert("deps".to_string(), "deptree".to_owned());
-    }
+        ("pip", "deptree", "pip list --no-python-version-warning --outdated")
+    };
+    task_command_map.insert("deps".to_string(), deps.to_string());
     task_command_map.insert(
         "install".to_string(),
         format!("{} install -r requirements.txt", command),
     );
-    task_command_map.insert(
-        "outdated".to_string(),
-        "pip list --no-python-version-warning --outdated".to_string(),
-    );
+    task_command_map.insert("outdated".to_string(), outdated.to_string());
     task_command_map.insert(
         "update".to_string(),
-        format!("{}  install -U -r requirements.txt", command),
+        format!("{} install -U -r requirements.txt", command),
     );
     task_command_map
 }

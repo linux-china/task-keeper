@@ -820,8 +820,9 @@ fn diagnose() {
         if !managers::bazel::is_command_available() {
             problems_count += 1;
             println!(
-                "{} bazel(https://bazel.build/) command not available for WORKSPACE",
-                "Warning:".bold().yellow()
+                "{} bazel(https://bazel.build/) command not available for {}",
+                "Warning:".bold().yellow(),
+                managers::bazel::get_build_file()
             );
         }
     }
@@ -838,7 +839,7 @@ fn diagnose() {
         if !managers::requirements::is_command_available() {
             problems_count += 1;
             println!(
-                "{} pip(https://pypi.org/project/pip/) command not available for requirements.txt",
+                "{} pip(https://pypi.org/project/pip/) command not available for requirements.txt. uv(https://github.com/astral-sh/uv) is used instead if it's installed and .venv exists",
                 "Warning:".bold().yellow()
             );
         }

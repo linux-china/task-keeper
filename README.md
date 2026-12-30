@@ -175,8 +175,8 @@ then you can run `e mvn spring-boot:run` to run your project.
 * install: install all dependencies `npm istall`, `dependency:resolve`
 * compile: compile source code, not available for some script languages
 * build: cargo: `tk build -- --release`, maven: `mvn -DskipTests clean package`, npm: `npm run build`
-* start: start project `go run main.go`
-* test: run test npm: `npm test`, maven: `mvn test`, cargo: `cargo test`
+* start: start project `go run .`
+* test: run test npm: `npm test`, maven: `mvn test`, cargo: `cargo test`, go: `go test ./...`
 * doc: generate documentation `mvn javadoc:javadoc`
 * deps: list all dependencies
 * clean: clean build artifacts, maven: `mvn clean`, cargo: `cargo clean`
@@ -240,7 +240,8 @@ Available
 
 ### Go Module
 
-Available
+Available. `tk test` runs tests of all packages by `go test ./...`. If packages are given, only they are tested, such as
+`tk test - ./pkg` or `tk test -v ./pkg`. Flags for a single package, such as `-fuzz`, require it: `tk test - . -fuzz FuzzFoo`.
 
 ### CMake
 
@@ -265,7 +266,7 @@ and add [swift-docc-plugin](https://github.com/swiftlang/swift-docc-plugin) to `
 
 ### Bazel
 
-Available.
+Available if `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel`, `WORKSPACE`, `BUILD.bazel` or `BUILD` detected.
 
 ### Python
 
@@ -277,7 +278,7 @@ Available with the following tools:
 * [Invoke](https://www.pyinvoke.org/index.html): a Python library for managing shell-oriented subprocesses and
   organizing executable Python code into CLI-invokable tasks.
 * [pipenv](https://pipenv.pypa.io/en/latest/)
-* requirements.txt
+* requirements.txt: by `uv pip` if `uv` is installed and `.venv` exists, otherwise by `pip`
 
 You can use `uv` to install these tools:
 

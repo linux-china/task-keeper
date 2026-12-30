@@ -1,6 +1,7 @@
 use crate::command_utils::{
     append_args, find_program, place_args, run_command_with_env_vars, run_user_command_line, CommandOutput,
 };
+use crate::common::{parse_editor_tasks, warn_once};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,10 +197,19 @@ fn parse_tasks_json() -> Result<Vec<Configuration>, Report<KeeperError>> {
         .map(|dir| dir.join(".zed").join("tasks.json"))
         .map(|path| std::fs::read_to_string(path).unwrap_or("[]".to_owned()))
         .change_context(KeeperError::InvalidZedTasksJson)?;
-    let json_value = parse_to_serde_value::<serde_json::Value>(&data, &Default::default())
+    let (tasks, errors) = parse_tasks(&data)?;
+    static WARNING: Once = Once::new();
+    warn_once(&WARNING, &errors);
+    Ok(tasks)
+}
+
+/// Parse all tasks, and return errors of the invalid ones.
+fn parse_tasks(data: &str) -> Result<(Vec<Configuration>, Vec<String>), Report<KeeperError>> {
+    let json_value = parse_to_serde_value::<serde_json::Value>(data, &Default::default())
         .change_context(KeeperError::InvalidZedTasksJson)?;
-    serde_json::from_value::<Vec<Configuration>>(json_value)
-        .change_context(KeeperError::InvalidZedTasksJson)
+    let tasks = serde_json::from_value::<Vec<serde_json::Value>>(json_value)
+        .change_context(KeeperError::InvalidZedTasksJson)?;
+    Ok(parse_editor_tasks(tasks, ".zed/tasks.json"))
 }
 
 pub fn run_task(
@@ -257,6 +268,33 @@ mod tests {
         println!("exits: {}", is_available());
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
+        }
+    }
+
+    #[test]
+    fn test_invalid_task_does_not_affect_others() {
+        let json = r#"[
+            // no command
+            {"label": "a"},
+            {"label": "b", "command": "echo"},
+            {"command": "echo"},
+            {"label": "c", "command": "echo", "args": "hello"},
+            "d",
+        ]"#;
+        let (tasks, errors) = parse_tasks(json).unwrap();
+        assert_eq!(tasks.iter().map(|task| task.label.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(errors.len(), 4);
+        for (error, (name, reason)) in errors.iter().zip([
+            ("'a'", "missing field `command`"),
+            ("#3", "missing field `label`"),
+            ("'c'", "expected a sequence"),
+            ("#5", "expected struct Configuration"),
+        ]) {
+            assert!(error.starts_with(&format!("task {} of .zed/tasks.json is ignored: ", name)), "{}", error);
+            assert!(error.contains(reason), "{}", error);
+        }
+        for json in ["[{]", "{}"] {
+            assert!(parse_tasks(json).is_err(), "{}", json);
         }
     }
 

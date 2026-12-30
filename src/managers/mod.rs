@@ -162,7 +162,7 @@ pub fn get_manager_file_name(runner: &str) -> &'static str {
         "go" => "go.mod",
         "swift" => "Package.swift",
         "bundle" => "Gemfile",
-        "bazel" => "WORKSPACE",
+        "bazel" => bazel::get_build_file(),
         "poetry" => "pyproject.toml",
         "lein" => "project.clj",
         "rebar3" => "rebar.config",
@@ -410,9 +410,12 @@ pub fn find_tasks(
         } else {
             println!(
                 "{}",
-                "[tk] bazel(https://bazel.build/) command not available for WORKSPACE"
-                    .bold()
-                    .red()
+                format!(
+                    "[tk] bazel(https://bazel.build/) command not available for {}",
+                    bazel::get_build_file()
+                )
+                .bold()
+                .red()
             );
         }
     }
@@ -444,7 +447,7 @@ pub fn find_tasks(
         if requirements::is_command_available() {
             queue.push(("pip", requirements::run_task));
         } else {
-            println!("{}", "[tk] pip(https://pypi.org/project/pip/) command not available for requirements.txt".bold().red());
+            println!("{}", "[tk] pip(https://pypi.org/project/pip/) command not available for requirements.txt. uv(https://github.com/astral-sh/uv) is used instead if it's installed and .venv exists".bold().red());
         }
     }
     if uv::is_available() {

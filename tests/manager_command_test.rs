@@ -1,0 +1,114 @@
+//! Projects detected by files, and commands executed for them. The commands are stubs printing their arguments.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+fn create_project(files: &[&str], commands: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for file in files {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    let bin = dir.path().join("fake-bin");
+    std::fs::create_dir(&bin).unwrap();
+    for command in commands {
+        let path = bin.join(command);
+        std::fs::write(&path, format!("#!/bin/sh\necho {command} executed: \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    dir
+}
+
+/// Run tk, and return its exit code and stdout.
+fn run_tk(dir: &Path, args: &[&str]) -> (i32, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+        .args(args)
+        .current_dir(dir)
+        .env("HOME", dir)
+        // no other directories, which may have the real commands
+        .env("PATH", dir.join("fake-bin"))
+        .env_remove("TK_TASK_ID")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+}
+
+fn assert_executed(dir: &Path, args: &[&str], command: &str) {
+    let (code, stdout) = run_tk(dir, args);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.ends_with(&format!("\n{command}\n")), "{command}: {stdout}");
+}
+
+#[test]
+fn test_go() {
+    let dir = create_project(&["go.mod", "main.go"], &["go"]);
+    for (args, command) in [
+        (&["start"][..], "go executed: run ."),
+        (&["start", "--name", "x"], "go executed: run . --name x"),
+        (&["test"], "go executed: test ./..."),
+        (&["test", "-run", "Foo"], "go executed: test ./... -run Foo"),
+        // only the given packages
+        (&["test", "-", "./sub"], "go executed: test ./sub"),
+        (&["test", "-v", "./sub"], "go executed: test -v ./sub"),
+        (&["test", "--", "./sub", "-v"], "go executed: test ./sub -v"),
+    ] {
+        assert_executed(dir.path(), args, command);
+    }
+}
+
+#[test]
+fn test_bazel() {
+    for file in ["MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE", "BUILD.bazel", "BUILD"] {
+        let dir = create_project(&[file], &["bazel"]);
+        let (_, stdout) = run_tk(dir.path(), &["--list"]);
+        assert!(stdout.contains(&format!("bazel: {file} - ")), "{stdout}");
+        assert_executed(dir.path(), &["build"], "bazel executed: build //...");
+        // the file is reported if the command is not available
+        let dir = create_project(&[file], &[]);
+        for (args, exit_code) in [("build", 1), ("--doctor", 0)] {
+            let (code, stdout) = run_tk(dir.path(), &[args]);
+            assert_eq!(code, exit_code, "{stdout}");
+            assert!(stdout.contains(&format!("command not available for {file}\n")), "{stdout}");
+        }
+    }
+}
+
+#[test]
+fn test_requirements_with_uv() {
+    // uv is used if it's possible, and pip is not necessary
+    for commands in [&["uv"][..], &["uv", "pip"]] {
+        let dir = create_project(&["requirements.txt"], commands);
+        std::fs::create_dir(dir.path().join(".venv")).unwrap();
+        for (task, command) in [
+            ("install", "uv executed: pip install -r requirements.txt"),
+            ("update", "uv executed: pip install -U -r requirements.txt"),
+            ("deps", "uv executed: pip list"),
+            ("outdated", "uv executed: pip list --outdated"),
+        ] {
+            assert_executed(dir.path(), &[task], command);
+        }
+        let (_, stdout) = run_tk(dir.path(), &["--doctor"]);
+        assert!(!stdout.contains("requirements.txt"), "{stdout}");
+    }
+}
+
+#[test]
+fn test_requirements_with_pip() {
+    // no uv, or no virtual environment for it
+    for (commands, has_venv) in [(&["pip"][..], true), (&["pip", "uv"], false)] {
+        let dir = create_project(&["requirements.txt"], commands);
+        if has_venv {
+            std::fs::create_dir(dir.path().join(".venv")).unwrap();
+        }
+        assert_executed(dir.path(), &["install"], "pip executed: install -r requirements.txt");
+        assert_executed(dir.path(), &["outdated"], "pip executed: list --no-python-version-warning --outdated");
+    }
+    let dir = create_project(&["requirements.txt"], &["uv"]);
+    for (args, exit_code) in [("install", 1), ("--doctor", 0)] {
+        let (code, stdout) = run_tk(dir.path(), &[args]);
+        assert_eq!(code, exit_code, "{stdout}");
+        assert!(stdout.contains("command not available for requirements.txt. uv("), "{stdout}");
+    }
+}

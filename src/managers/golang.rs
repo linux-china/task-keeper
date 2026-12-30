@@ -15,6 +15,12 @@ const GORELEASER_CONFIG_FILES: &[&str] = &[
     "goreleaser.yaml",
 ];
 
+/// Flags of `go test` and `go build` without value. The others take the next argument, such as `-run TestFoo`.
+const GO_TEST_SWITCHES: &[&str] = &[
+    "a", "artifacts", "asan", "benchmem", "buildvcs", "c", "cover", "failfast", "fullpath", "json", "linkshared",
+    "modcacherw", "msan", "n", "race", "short", "trimpath", "v", "work", "x",
+];
+
 pub fn is_available() -> bool {
     std::env::current_dir()
         .map(|dir| dir.join("go.mod").exists())
@@ -47,9 +53,9 @@ fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
         );
     }
     if dir.join("main.go").exists() {
-        task_command_map.insert("start".to_string(), "go run main.go".to_string());
+        task_command_map.insert("start".to_string(), "go run .".to_string());
     }
-    task_command_map.insert("test".to_string(), "go test".to_string());
+    task_command_map.insert("test".to_string(), "go test ./...".to_string());
     task_command_map.insert("deps".to_string(), "go list -m all".to_string());
     task_command_map.insert("doc".to_string(), "go doc".to_string());
     task_command_map.insert("clean".to_string(), "go clean".to_string());
@@ -76,11 +82,35 @@ pub fn run_task(
 
 /// `go list` stops parsing flags at the first module, so arguments are placed before `all`:
 /// `go list -m all -json` fails with "module -json: not a known dependency".
+/// All packages are tested by default, but only those given by users, such as `go test ./pkg -v`.
 fn place_args<'a>(command_line: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
-    match command_line.strip_suffix(" all") {
-        Some(go_list) => (go_list, [args, &["all"]].concat()),
-        None => (command_line, args.to_vec()),
+    if let Some(go_list) = command_line.strip_suffix(" all") {
+        return (go_list, [args, &["all"]].concat());
     }
+    match command_line.strip_suffix(" ./...") {
+        Some(go_test) if has_packages(args) => (go_test, args.to_vec()),
+        _ => (command_line, args.to_vec()),
+    }
+}
+
+/// Whether packages are given in arguments of `go test`, which may be placed after flags: `-run TestFoo ./pkg`.
+fn has_packages(args: &[&str]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.strip_prefix('-') else {
+            return true;
+        };
+        let flag = flag.strip_prefix('-').unwrap_or(flag);
+        if flag == "args" {
+            // the rest is passed to the test binary
+            return false;
+        }
+        let name = flag.strip_prefix("test.").unwrap_or(flag);
+        if !flag.contains('=') && !GO_TEST_SWITCHES.contains(&name) {
+            args.next();
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -94,7 +124,7 @@ mod tests {
         assert_eq!(commands["release"], "go build -ldflags \"-s -w\"");
         assert!(!commands.contains_key("start"));
         std::fs::write(dir.path().join("main.go"), "package main").unwrap();
-        assert_eq!(get_task_command_map_of(dir.path())["start"], "go run main.go");
+        assert_eq!(get_task_command_map_of(dir.path())["start"], "go run .");
         std::fs::create_dir(dir.path().join(".config")).unwrap();
         for file in GORELEASER_CONFIG_FILES {
             let config_file = dir.path().join(file);
@@ -115,9 +145,28 @@ mod tests {
             place_args("go list -m all", &[]),
             ("go list -m", vec!["all"])
         );
-        assert_eq!(
-            place_args("go test", &["-run", "Foo"]),
-            ("go test", vec!["-run", "Foo"])
-        );
+        assert_eq!(place_args("go run .", &["./a"]), ("go run .", vec!["./a"]));
+    }
+
+    #[test]
+    fn test_place_args_of_test() {
+        let test_command = &get_task_command_map_of(Path::new("."))["test"];
+        for (args, all_packages) in [
+            (&[][..], true),
+            (&["-v"], true),
+            (&["-run", "Foo"], true),
+            (&["-run=Foo", "--count", "1", "-test.v"], true),
+            (&["-coverprofile", "./cover.out"], true),
+            (&["-v", "-args", "./data"], true),
+            (&["./pkg"], false),
+            (&[".", "-fuzz", "FuzzFoo"], false),
+            (&["-v", "./pkg"], false),
+            (&["-test.v", "--race", "./pkg"], false),
+            (&["-run", "Foo", "example.com/a/pkg"], false),
+            (&["-run=Foo", "./pkg", "-args", "x"], false),
+        ] {
+            let command_line = if all_packages { "go test ./..." } else { "go test" };
+            assert_eq!(place_args(test_command, args), (command_line, args.to_vec()), "{:?}", args);
+        }
     }
 }

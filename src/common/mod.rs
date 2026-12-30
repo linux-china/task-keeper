@@ -5,6 +5,7 @@ pub mod version;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{Report, ResultExt};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, sync::Once};
 
@@ -50,6 +51,36 @@ pub fn get_npm_command(package_json: &PackageJson) -> &'static str {
         }
     }
     "npm"
+}
+
+/// Parse tasks of an editor one by one, so that an invalid task doesn't affect the others.
+///
+/// The invalid ones are ignored, and their errors are returned.
+pub fn parse_editor_tasks<T: DeserializeOwned>(tasks: Vec<serde_json::Value>, file: &str) -> (Vec<T>, Vec<String>) {
+    let mut parsed_tasks = vec![];
+    let mut errors = vec![];
+    for (index, value) in tasks.into_iter().enumerate() {
+        let name = match value["label"].as_str() {
+            Some(label) => format!("'{}'", label),
+            None => format!("#{}", index + 1),
+        };
+        match serde_json::from_value::<T>(value) {
+            Ok(task) => parsed_tasks.push(task),
+            Err(e) => errors.push(format!("task {} of {} is ignored: {}", name, file, e)),
+        }
+    }
+    (parsed_tasks, errors)
+}
+
+/// Print warnings only once, because a file is parsed again to run a task.
+pub fn warn_once(once: &Once, warnings: &[String]) {
+    if !warnings.is_empty() {
+        once.call_once(|| {
+            for warning in warnings {
+                eprintln!("{} {}", "[tk] Warning:".bold().yellow(), warning);
+            }
+        });
+    }
 }
 
 /// Whether `tool.<tool_name>` is declared in `pyproject.toml` of the current directory.
