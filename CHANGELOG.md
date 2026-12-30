@@ -43,6 +43,14 @@
   `Taskfile.yml` and `Taskfile.yaml`
 - go-task: run wildcard tasks, such as `tk start:web` for the task `start:*`, instead of `no tasks found`. A task with the
   exact name takes precedence, even if it's from another runner
+- just: support recipes in nested modules, such as `tk a::c::deep`, and aliases, such as `tk b` for `alias b := build`,
+  instead of `no tasks found`
+- just: private recipes and aliases, such as `_setup` or those with `[private]`, are no longer listed, as in `just --list`.
+  They can still be executed by name
+- Composer: list and run scripts such as `pre-commit` and `post-deploy`. Only those of Composer's events are hidden, such as
+  `post-install-cmd`, instead of all names with `pre-` or `post-`
+- Composer: pass options to scripts, such as `tk test --filter=Foo`, by `composer run-script test -- --filter=Foo`. Composer
+  took them as its own, and failed with `The "--filter" option does not exist`
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them

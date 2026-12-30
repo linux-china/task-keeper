@@ -1,7 +1,7 @@
 use crate::app::{build_app, get_direct_command};
 use crate::common::notification::{init_notification, send_notification};
 use crate::errors::KeeperError;
-use crate::keeper::{list_all_runner_tasks, run_tasks};
+use crate::keeper::{list_visible_runner_tasks, run_tasks};
 use crate::models::TaskContext;
 use crate::polyglot::PATH_SEPARATOR;
 use crate::runners::justfile::init_justfile;
@@ -50,7 +50,7 @@ fn main() {
     if matches.get_flag("summary") {
         reset_path_env();
         let mut task_names: BTreeSet<String> = BTreeSet::new();
-        let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), false);
+        let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), false);
         if let Ok(tasks_hashmap) = all_tasks {
             RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
                 if let Some(tasks) = tasks_hashmap.get(runner) {
@@ -282,7 +282,7 @@ fn reset_path_env() {
 
 fn list_tasks(task_runner: Option<&String>) {
     let mut task_found = false;
-    let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), true);
+    let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), true);
     if let Ok(tasks_hashmap) = all_tasks {
         if !tasks_hashmap.is_empty() {
             task_found = true;
@@ -390,7 +390,7 @@ fn get_task_command_line(runner: &str, task_name: &str) -> String {
 fn list_tasks_json(task_runner: Option<&String>) {
     let mut runners_json: Vec<serde_json::Value> = vec![];
     // errors are not displayed, otherwise stdout would not be valid JSON
-    if let Ok(tasks_hashmap) = list_all_runner_tasks(task_runner.map_or("", String::as_str), false) {
+    if let Ok(tasks_hashmap) = list_visible_runner_tasks(task_runner.map_or("", String::as_str), false) {
         RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
             if task_runner.is_none() || task_runner.unwrap() == runner {
                 if let Some(tasks) = tasks_hashmap.get(runner) {

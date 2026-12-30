@@ -65,7 +65,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * jake(jakefile.js): https://jakejs.com
 * deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
-* just(justfile): https://github.com/casey/just
+* just(justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
 * Rakefile(rake): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
 * invoke(tasks.py): https://www.pyinvoke.org/
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/
@@ -219,6 +219,9 @@ Available. Please install `cargo-tree`, `cargo-outdated`.
 
 Available. `build`, `start`, `test` and `doc` require the script with the same name in `composer.json`, but `start` is always
 available for Laravel(`artisan`) and CodeIgniter(`spark`).
+
+Scripts of Composer's events, such as `post-install-cmd`, are not listed. Arguments are passed to the script:
+`tk test --filter=Foo` runs `composer run-script test -- --filter=Foo`.
 
 ### Bundler
 

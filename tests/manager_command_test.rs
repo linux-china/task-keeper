@@ -99,6 +99,36 @@ fn test_composer_with_scripts() {
     }
 }
 
+/// Only scripts of Composer's events are hidden, not all names with `pre-` or `post-`.
+#[test]
+fn test_composer_event_scripts() {
+    let dir = create_project(&[], &["composer"]);
+    let composer_json = r#"{"scripts": {"pre-commit": "echo a", "post-deploy": "echo b", "pre-install-cmd": "echo c",
+        "post-autoload-dump": "echo d", "post-package-install": "echo e"}}"#;
+    std::fs::write(dir.path().join("composer.json"), composer_json).unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--summary"]);
+    assert_eq!(stdout, "post-deploy pre-commit\n");
+    for script in ["pre-commit", "post-deploy"] {
+        assert_executed(dir.path(), &[script], &format!("composer executed: run-script {script}"));
+    }
+}
+
+#[test]
+fn test_composer_script_args() {
+    let dir = create_project(&[], &["composer"]);
+    std::fs::write(dir.path().join("composer.json"), r#"{"scripts": {"test": "phpunit"}}"#).unwrap();
+    for (args, command) in [
+        (&["test", "--filter=Foo"][..], "composer executed: run-script test -- --filter=Foo"),
+        (&["test", "-", "x"], "composer executed: run-script test -- x"),
+        // global options are those of Composer
+        (&["test", "--", "--no-interaction"], "composer executed: --no-interaction run-script test"),
+        // not a script
+        (&["update", "--no-dev"], "composer executed: update --no-dev"),
+    ] {
+        assert_executed(dir.path(), args, command);
+    }
+}
+
 #[test]
 fn test_composer_start_of_frameworks() {
     for (file, command) in [("artisan", "php executed: artisan serve"), ("spark", "php executed: spark serve")] {

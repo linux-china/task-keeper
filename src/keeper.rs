@@ -195,6 +195,19 @@ pub fn list_all_runner_tasks(
     Ok(all_tasks)
 }
 
+/// List tasks to be displayed. Hidden tasks are excluded, but they can still be executed by name.
+pub fn list_visible_runner_tasks(
+    cli_runner: &str,
+    error_display: bool,
+) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
+    let mut all_tasks = list_all_runner_tasks(cli_runner, error_display)?;
+    all_tasks.retain(|_, tasks| {
+        tasks.retain(|task| !task.hidden);
+        !tasks.is_empty()
+    });
+    Ok(all_tasks)
+}
+
 /// Add tasks of a runner, or display the error, such as invalid task file, instead of ignoring it.
 ///
 /// Only the first task is kept for each name: a Makefile can have several rules for the same target,
