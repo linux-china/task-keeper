@@ -106,6 +106,9 @@
 - Display a warning with the line number if a `.env` file is ignored because of an invalid line, such as `APP_NAME=My App` or an
   encrypted value without the private key, instead of running tasks without its variables silently. The content of the line is
   not displayed, because it may be a secret. So does `sq`, and `tk --doctor` reports it too
+- `tk --init` never overwrites existing files, such as `Makefile`, `justfile` or `deno.json`. It fails with exit code 1, also for
+  `task.sh`, whose exit code was 0. The reason is displayed if a file can't be created, such as `Permission denied`, instead of
+  a panic
 - Display the reason if tasks can't be listed, such as a syntax error in `Rakefile` or `justfile`: the command, its exit code and
   a summary of its error output are printed, instead of `no tasks found` or `EOF while parsing a value`
 - **Breaking**: `tk clean` fails if tasks of a runner can't be listed, such as for a syntax error in `justfile`, instead of

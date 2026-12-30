@@ -4,15 +4,12 @@ use crate::errors::KeeperError;
 use crate::keeper::{list_visible_runner_tasks, run_tasks, ErrorOutput};
 use crate::models::TaskContext;
 use crate::polyglot::PATH_SEPARATOR;
-use crate::runners::justfile::init_justfile;
 use crate::runners::RUNNERS;
 use colored::Colorize;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::env;
-use std::fs::Permissions;
 use std::io::Write;
-use std::path::Path;
 
 mod app;
 mod command_utils;
@@ -20,6 +17,7 @@ mod common;
 mod doctor;
 mod dotenv;
 mod errors;
+mod init;
 mod keeper;
 mod managers;
 mod models;
@@ -92,73 +90,12 @@ fn main() {
     // create task file by runner
     if matches.contains_id("init") {
         let runner_name = matches.get_one::<String>("init").unwrap();
-        if runner_name == "shell" {
-            let exists = Path::new("./task.sh").exists();
-            if !exists {
-                let mut tasksh_file = std::fs::File::create("task.sh").unwrap();
-                tasksh_file
-                    .write_all(include_bytes!("./templates/task.sh"))
-                    .unwrap();
-                set_executable("task.sh");
-                println!("{}", "task.sh created".bold().green());
-            } else {
-                println!("{}", "[tk] task.sh already exists".bold().red());
+        match init::create_task_files(runner_name) {
+            Ok(file_names) => println!("{}", format!("{} created", file_names).bold().green()),
+            Err(message) => {
+                print_error(&format!("[tk] {}", message).bold().red().to_string());
+                std::process::exit(1);
             }
-        } else if runner_name == "make" {
-            let mut make_file = std::fs::File::create("Makefile").unwrap();
-            make_file
-                .write_all(include_bytes!("./templates/Makefile"))
-                .unwrap();
-            println!("{}", "Makefile created".bold().green());
-        } else if runner_name == "just" {
-            init_justfile();
-            set_executable("justfile");
-        } else if runner_name == "jbang" {
-            let mut make_file = std::fs::File::create("jbang-catalog.json").unwrap();
-            make_file
-                .write_all(include_bytes!("./templates/jbang-catalog.json"))
-                .unwrap();
-            println!("{}", "jbang-catalog.json created".bold().green());
-        } else if runner_name == "vscode" {
-            if !Path::new(".vscode").exists() {
-                std::fs::create_dir(".vscode").unwrap();
-            }
-            let mut tasks_file = std::fs::File::create(".vscode/tasks.json").unwrap();
-            tasks_file
-                .write_all(include_bytes!("./templates/tasks.json"))
-                .unwrap();
-            println!("{}", ".vscode/tasks.json created".bold().green());
-        } else if runner_name == "pipenv" {
-            let mut make_file = std::fs::File::create("Pipfile").unwrap();
-            make_file
-                .write_all(include_bytes!("./templates/Pipfile"))
-                .unwrap();
-            println!("{}", "Pipfile created".bold().green());
-        } else if runner_name == "deno" {
-            let mut deno_json_file = std::fs::File::create("deno.json").unwrap();
-            deno_json_file
-                .write_all(include_bytes!("./templates/deno.json"))
-                .unwrap();
-            let mut import_map_file = std::fs::File::create("import_map.json").unwrap();
-            import_map_file
-                .write_all(include_bytes!("./templates/import_map.json"))
-                .unwrap();
-            println!("{}", "deno.json and import_map.json created".bold().green());
-        } else if runner_name == "argc" {
-            let mut argc_file = std::fs::File::create("Argcfile.sh").unwrap();
-            argc_file
-                .write_all(include_bytes!("./templates/Argcfile.sh"))
-                .unwrap();
-            println!("{}", "Argcfile.sh created".bold().green());
-            set_executable("Argcfile.sh");
-        } else if runner_name == "nur" {
-            let mut argc_file = std::fs::File::create("nurfile").unwrap();
-            argc_file
-                .write_all(include_bytes!("./templates/nurfile"))
-                .unwrap();
-            println!("{}", "nurfile created".bold().green());
-        } else {
-            println!("[tk] Create task file for {} not support now.", runner_name);
         }
         return;
     }
@@ -491,15 +428,6 @@ fn format_description(description: &str) -> String {
     }
     short_desc
 }
-
-#[cfg(unix)]
-fn set_executable<P: AsRef<Path>>(path: P) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
-}
-
-#[cfg(not(unix))]
-fn set_executable<P: AsRef<Path>>(_path: P) {}
 
 #[cfg(test)]
 mod tests {

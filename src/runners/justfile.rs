@@ -2,11 +2,10 @@ use crate::command_utils::{capture_task_list, run_command, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
-use colored::Colorize;
 use error_stack::{Report, ResultExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::path::Path;
 use which::which;
 
 const JUST_FILE_NAMES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
@@ -109,22 +108,20 @@ pub fn run_task(
     run_command("just", &args, verbose)
 }
 
-pub fn init_justfile() {
-    let current_dir = std::env::current_dir().unwrap();
-    let content = if current_dir.join("build.zig").exists() {
+/// Content of `justfile` created by `tk --init just`, depending on the project in the current directory
+pub fn template() -> &'static str {
+    let has_file = |name: &str| Path::new(name).exists();
+    if has_file("build.zig") {
         include_str!("../templates/just/zig.just")
-    } else if current_dir.join("Cargo.toml").exists() {
+    } else if has_file("Cargo.toml") {
         include_str!("../templates/just/cargo.just")
-    } else if current_dir.join("uv.lock").exists() {
+    } else if has_file("uv.lock") {
         include_str!("../templates/just/uv.just")
-    } else if current_dir.join("requirements.txt").exists() {
+    } else if has_file("requirements.txt") {
         include_str!("../templates/just/python-venv.just")
     } else {
         include_str!("../templates/just/justfile")
-    };
-    let mut make_file = std::fs::File::create("justfile").unwrap();
-    make_file.write_all(content.as_bytes()).unwrap();
-    println!("{}", "justfile created".bold().green());
+    }
 }
 
 #[cfg(test)]
