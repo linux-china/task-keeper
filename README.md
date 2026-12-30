@@ -43,7 +43,7 @@ slowest one decides how long it takes. Please use `tk -r make task_name` to skip
 Pick and run a task with [fzf](https://github.com/junegunn/fzf) and [jq](https://jqlang.org/):
 
 ```shell
-tk --list --json | jq -r '.runners[].tasks[] | "\(.command)\t\(.description)"' | fzf | cut -f1 | sh
+tk --list --json | jq -r '.runners[].tasks[] | "\(.command)\t\(.description)" | split("\n")[0]' | fzf | cut -f1 | sh
 ```
 
 # Why task keeper?

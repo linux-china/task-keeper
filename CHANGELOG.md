@@ -76,6 +76,8 @@
 - `tk -r npm install` no longer displays missing commands of other package managers, such as `mix`
 - `tk --summary` and `tk --list --json` display the reason on stderr if tasks can't be listed, such as a syntax error in
   `justfile` or a missing command, instead of ignoring it. Their stdout and exit code are not changed
+- README: fix the command to pick and run a task with fzf and jq. Each line of a multi-line description, such as that of a code
+  block, was a candidate of fzf, and executed by `sh` if it's selected. Please update it if you copied it, such as to an alias
 - npm: use pnpm, Yarn or Bun in packages of a monorepo, such as `packages/a`, if the root of the workspace or the Git repository
   uses it, instead of `npm install`, which created `package-lock.json` and changed `node_modules` of the other one. Please
   delete such a `package-lock.json` in the package, otherwise npm is still used
