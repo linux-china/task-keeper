@@ -2,14 +2,16 @@
 
 use crate::common::parse_pyproject_toml;
 use crate::common::tool::Tool;
+use crate::dotenv;
 use crate::managers::MANAGERS;
 use crate::polyglot;
 use crate::runners::RUNNERS;
+use crate::OTHER_ENV_FILES;
 use colored::Colorize;
 use std::collections::HashSet;
 
 /// Print problems and suggestions, and return the number of problems.
-pub fn diagnose() -> usize {
+pub fn diagnose(no_dotenv: bool) -> usize {
     let mut problems = Problems::default();
     for runner in RUNNERS.iter().filter(|runner| (runner.is_available)()) {
         match runner.describe_missing_tool() {
@@ -35,6 +37,12 @@ pub fn diagnose() -> usize {
     }
     if polyglot::sdkman::is_available() {
         problems.count += polyglot::sdkman::diagnose();
+    }
+    if !no_dotenv {
+        // the last check, because variables of the files are set, such as `JAVA_HOME`
+        for problem in dotenv::try_load_env(OTHER_ENV_FILES) {
+            problems.report(&problem);
+        }
     }
     if problems.count > 0 {
         println!("{} {} problems found!", "Warning:".bold().yellow(), problems.count);

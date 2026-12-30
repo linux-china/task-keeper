@@ -103,6 +103,9 @@
   `task.sh` created by `tk --init shell` are changed too, but an existing `task.sh` should be updated by yourself
 - `.env.{profile}` overrides `.env` instead of replacing it: with `NODE_ENV=production`, variables in `.env` only were missing
   if `.env.production` exists. `APP_ENV`, `SPRING_PROFILES_ACTIVE` etc. can be set in `.env` too, not only `NODE_ENV`
+- Display a warning with the line number if a `.env` file is ignored because of an invalid line, such as `APP_NAME=My App` or an
+  encrypted value without the private key, instead of running tasks without its variables silently. The content of the line is
+  not displayed, because it may be a secret. So does `sq`, and `tk --doctor` reports it too
 - Display the reason if tasks can't be listed, such as a syntax error in `Rakefile` or `justfile`: the command, its exit code and
   a summary of its error output are printed, instead of `no tasks found` or `EOF while parsing a value`
 - **Breaking**: `tk clean` fails if tasks of a runner can't be listed, such as for a syntax error in `justfile`, instead of

@@ -28,6 +28,10 @@ fn command(program: &str, dir: &Path, env_vars: &[(&str, &str)]) -> Command {
         "TK_REPORTED_TASK_ID",
         "S3_BUCKET",
         "NATS_URL",
+        // the private keys
+        "DOTENV_PRIVATE_KEY",
+        "DOTENV_PRIVATE_KEY_PRODUCTION",
+        "DOTENVX_DIR",
         "COMMON",
         "DB",
         "PORT",
@@ -168,12 +172,112 @@ fn test_encrypted_values() {
     assert_eq!(show(root, &[("NODE_ENV", "production")]), "COMMON=a$b DB=prod PORT=prod:a$b");
 }
 
+/// `{file} is ignored: line {number}` of the warnings, which never contain the content of the file
+fn warnings(command: &mut Command) -> Vec<String> {
+    let output = command.output().unwrap();
+    // the task is executed
+    assert!(output.status.success(), "{:?}", output);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.to_lowercase().contains("s3cret"), "{stderr}");
+    let warnings = stderr.lines().filter_map(|line| line.split_once("] Warning: "));
+    warnings.map(|(_, warning)| warning.rsplitn(2, ": ").last().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn test_invalid_files_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let tk = |env_vars: &[(&str, &str)]| {
+        let mut command = command(env!("CARGO_BIN_EXE_tk"), root, env_vars);
+        command.args(["--", "true"]);
+        command
+    };
+    for line in [
+        "DB=my s3cret",
+        "DB=\"s3cret $5\"",
+        "DB=it's3cret",
+        "S3CRET-KEY=s3cret",
+        "s3cret",
+        "DB: s3cret",
+        "DB=encrypted:s3cret",
+        // the second line of a private key without quotes
+        "s3cret/x=",
+    ] {
+        write_files(root, &[(".env", &format!("COMMON=1\n{line}\nPORT=1\n"))]);
+        assert_eq!(warnings(&mut tk(&[])), [".env is ignored: line 2"], "{line}");
+        // nothing is set
+        assert_eq!(show(root, &[]), "COMMON DB PORT", "{line}");
+    }
+    std::fs::write(root.join(".env"), b"COMMON=1\nDB=s3cret\xff\n").unwrap();
+    assert_eq!(warnings(&mut tk(&[])), [".env is ignored: line 2"]);
+    // other files are still loaded
+    write_files(root, &[(".flaskenv", "PORT\n"), (".env.production", "DB=prod\n")]);
+    let production = [("NODE_ENV", "production")];
+    assert_eq!(warnings(&mut tk(&production)), [".env is ignored: line 2", ".flaskenv is ignored: line 1"]);
+    assert_eq!(show(root, &production), "COMMON DB=prod PORT");
+    // no warnings if the files are valid, missing, or not files
+    write_files(root, &[(".env", "COMMON=1\n")]);
+    std::fs::remove_file(root.join(".flaskenv")).unwrap();
+    assert!(warnings(&mut tk(&production)).is_empty());
+    std::fs::remove_file(root.join(".env")).unwrap();
+    std::fs::create_dir(root.join(".env")).unwrap();
+    std::fs::create_dir(root.join(".flaskenv")).unwrap();
+    assert!(warnings(&mut tk(&[])).is_empty());
+}
+
+#[test]
+fn test_invalid_private_key_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (key, other_key) = ("11".repeat(32), "22".repeat(32));
+    let public_key = public_key_of_private_key(&key).unwrap();
+    let encrypted = encrypt_dotenvx_item(&public_key, "s3cret").unwrap();
+    let dotenv = format!("DOTENV_PUBLIC_KEY={public_key}\nCOMMON=1\nDB={encrypted}\nPORT=encrypted:abcd\n");
+    write_files(root, &[(".env", &dotenv)]);
+    let problem = |private_key: &str| {
+        let mut tk = command(env!("CARGO_BIN_EXE_tk"), root, &[("DOTENV_PRIVATE_KEY", private_key)]);
+        let output = tk.args(["--", "true"]).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(private_key.is_empty() || !stderr.contains(private_key), "{stderr}");
+        stderr.trim_end().rsplit_once("is ignored: ").unwrap().1.to_owned()
+    };
+    for private_key in ["", "invalid", &other_key] {
+        assert_eq!(problem(private_key), "line 3: no valid DOTENV_PRIVATE_KEY to decrypt the value", "{private_key}");
+    }
+    assert_eq!(problem(&key), "line 4: failed to decrypt the value");
+}
+
+#[test]
+fn test_invalid_files_in_doctor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    std::fs::create_dir(&app).unwrap();
+    // the profile is given by `.env`
+    write_files(root, &[(".env", "NODE_ENV=production\n"), (".env.production", "PORT=1\nDB=my s3cret\n")]);
+    let diagnose = |args: &[&str]| {
+        let output = command(env!("CARGO_BIN_EXE_tk"), &app, &[]).args(args).output().unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+    };
+    let (code, stdout) = diagnose(&["--doctor"]);
+    let file = root.canonicalize().unwrap().join(".env.production");
+    assert!(stdout.contains(&format!("Warning: {} is ignored: line 2: ", file.display())), "{stdout}");
+    assert!(stdout.contains("Warning: 1 problems found!") && !stdout.contains("s3cret"), "{stdout}");
+    assert_eq!(code, 1);
+    let (code, stdout) = diagnose(&["--no-dotenv", "--doctor"]);
+    assert_eq!(code, 0, "{stdout}");
+}
+
 #[test]
 fn test_no_dotenv() {
     let dir = tempfile::tempdir().unwrap();
     write_files(dir.path(), &[(".env", "DB=dev\n"), (".env.production", "DB=prod\n")]);
     let mut tk = command(env!("CARGO_BIN_EXE_tk"), dir.path(), &[("NODE_ENV", "production")]);
     assert_eq!(output(tk.args(["--no-dotenv", "--", "sh", "-c", SHOW])), "COMMON DB PORT");
+    // invalid files don't matter
+    write_files(dir.path(), &[(".env", "DB\n")]);
+    let mut tk = command(env!("CARGO_BIN_EXE_tk"), dir.path(), &[]);
+    assert!(warnings(tk.args(["--no-dotenv", "--", "true"])).is_empty());
 }
 
 /// The script loads `.env` by itself
@@ -205,4 +309,7 @@ fn test_sq() {
     let sq = |env_vars| output(command(env!("CARGO_BIN_EXE_sq"), root, env_vars).arg("show"));
     assert_eq!(sq(&[]), "COMMON=1 DB=dev PORT=8000");
     assert_eq!(sq(&[("NODE_ENV", "production"), ("PORT", "9000")]), "COMMON=1 DB=prod PORT=9000");
+    write_files(root, &[(".env", "COMMON=1\nDB=my s3cret\n")]);
+    let mut sq = command(env!("CARGO_BIN_EXE_sq"), root, &[]);
+    assert_eq!(warnings(sq.arg("show")), [".env is ignored: line 2"]);
 }

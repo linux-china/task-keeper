@@ -27,6 +27,9 @@ mod polyglot;
 mod runners;
 mod signals;
 
+/// Files loaded in addition to `.env` and `.env.{profile}`
+const OTHER_ENV_FILES: &[&str] = &[".flaskenv"];
+
 #[cfg(windows)]
 fn enable_virtual_terminal_processing() {
     if let Err(e) = enable_ansi_support::enable_ansi_support() {
@@ -73,7 +76,7 @@ fn main() {
     // check your system for potential problems to run tasks
     if matches.get_flag("doctor") {
         reset_path_env();
-        if doctor::diagnose() > 0 {
+        if doctor::diagnose(no_dotenv) > 0 {
             std::process::exit(1);
         }
         return;
@@ -173,7 +176,7 @@ fn main() {
     if matches.contains_id("tasks") {
         // load .env for tasks
         if !no_dotenv {
-            dotenv::load_env(&[".flaskenv"]);
+            dotenv::load_env(OTHER_ENV_FILES);
         }
         // `TK_TASK_ID` may be set by .env
         init_notification();
