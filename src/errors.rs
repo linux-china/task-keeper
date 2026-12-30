@@ -21,6 +21,10 @@ pub enum KeeperError {
     #[error("TK-100503: failed to list tasks by {0}")]
     FailedToListTasks(String),
 
+    /// Ctrl+C was pressed, and there are tasks, or steps of the task, that are not executed yet
+    #[error("TK-100504: interrupted, and the remaining tasks are not executed")]
+    Interrupted,
+
     #[error("TK-201001: failed to parse Makefile: {0}")]
     InvalidMakefile(String),
 
@@ -83,4 +87,16 @@ pub enum KeeperError {
 
     #[error("TK-305001: failed to parse Amberfile")]
     InvalidAmberfile,
+}
+
+impl KeeperError {
+    /// Exit code of tk for the error
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            KeeperError::TaskFailed(_, code) => *code,
+            // 128 + SIGINT, as for a process killed by it
+            KeeperError::Interrupted => 130,
+            _ => 1,
+        }
+    }
 }

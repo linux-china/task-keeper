@@ -54,6 +54,7 @@ const OUTDATED: &str = "outdated";
 
 /// Run tasks one by one, and stop at the first failed one, except for `outdated` of package managers.
 /// All names are checked first, and nothing is executed if any of them is not found.
+/// Ctrl+C cancels the remaining tasks too, even if the running one handles it and succeeds, such as a dev server.
 pub fn run_tasks(
     cli_runner: &str,
     target_task_names: &[&str],
@@ -65,7 +66,8 @@ pub fn run_tasks(
     let targets = find_all_targets(cli_runner, target_task_names, &runner_tasks)?;
     let several_managers = targets.iter().filter(|(task_name, _)| *task_name == OUTDATED).count() > 1;
     let mut outdated_failure = None;
-    for (task_name, target) in targets {
+    let mut targets = targets.into_iter().peekable();
+    while let Some((task_name, target)) = targets.next() {
         // tasks after `outdated` are not executed, like those after any other failed task
         if outdated_failure.is_some() && task_name != OUTDATED {
             break;
@@ -87,6 +89,10 @@ pub fn run_tasks(
                     result => result?,
                 }
             }
+        }
+        // if nothing is left, the exit code is that of the task
+        if is_interrupted() && targets.peek().is_some() {
+            return Err(KeeperError::Interrupted.into_report());
         }
     }
     outdated_failure.map_or(Ok(()), Err)

@@ -98,6 +98,10 @@
 - Grunt: display errors of `Gruntfile.js`, instead of a task named `(no`
 - `tk outdated` runs all package managers, instead of stopping at the first one with outdated dependencies, such as npm, whose
   exit code is 1 in this case. The exit code of `tk` is that of the first failure, and tasks after `outdated` are not executed
+- Ctrl+C stops the remaining tasks too, such as `deploy` of `tk start deploy`, and the exit code is 130. They were executed if
+  the running one handled Ctrl+C and exited with 0, as many dev servers do. So were tasks with the same name in other runners
+- Ctrl+C stops the next steps of a task in the same way: a VS Code task after its `dependsOn`, `chain` of uv scripts, the build
+  after the configuration of CMake and Meson, and `self-update` of Gradle. The status in the notification is 130 too
 - Commands to list tasks, such as `cargo xtask --help` and `rake -AT`, are executed at the same time, instead of one by one.
   They are executed before any task, so please use `tk -r make hello` to skip those of other runners
 - **Breaking**: the exit code of `tk --doctor` is 1 if there is any problem, so it can be used in CI

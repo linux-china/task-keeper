@@ -1,6 +1,9 @@
 //! Notifications of `TK_TASK_ID`, received by fake S3 and NATS servers
 #![cfg(unix)]
 
+mod common;
+
+use common::{interrupt, INTERRUPTED, SERVER};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -100,8 +103,13 @@ fn serve_nats(stream: TcpStream, on_message: impl Fn(String)) {
 /// Run tk with `TK_TASK_ID=id1` in a directory with tasks of README.md, VS Code, uvs and CMake.
 fn run_tk(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
     let dir = tempfile::tempdir().unwrap();
-    write_tasks(dir.path());
-    let path = format!("{}:{}", dir.path().join("bin").display(), std::env::var("PATH").unwrap());
+    tk(dir.path(), args, env_vars).output().unwrap()
+}
+
+/// Command of `run_tk`, and the tasks are created in the directory
+fn tk(dir: &Path, args: &[&str], env_vars: &[(&str, &str)]) -> Command {
+    write_tasks(dir);
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
     // the tests may be run by tk with notifications enabled
     for name in ["TK_REPORTED_TASK_ID", "S3_BUCKET", "S3_REGION", "S3_VIRTUAL_STYLE", "NATS_URL"] {
@@ -109,16 +117,15 @@ fn run_tk(args: &[&str], env_vars: &[(&str, &str)]) -> Output {
     }
     command
         .args(args)
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
+        .current_dir(dir)
+        .env("HOME", dir)
         .env("PATH", path)
         .env_remove("CMAKE_BINARY_DIR")
         .env("NO_PROXY", "*")
         .env("TK", env!("CARGO_BIN_EXE_tk"))
         .env("TK_TASK_ID", "id1")
-        .envs(env_vars.iter().copied())
-        .output()
-        .unwrap()
+        .envs(env_vars.iter().copied());
+    command
 }
 
 fn write_tasks(dir: &Path) {
@@ -153,7 +160,9 @@ missing = ["tk-no-such-command"]
 broken = { chain = ["one", "missing"] }
 nested = { chain = ["one", "two"] }
 all = { chain = ["nested", "three"] }
+cancelled = { chain = ["one", "server", "three"] }
 "#;
+    let scripts = format!("{scripts}server = [\"sh\", \"-c\", \"{SERVER}\"]\n");
     std::fs::write(dir.join("pyproject.toml"), scripts).unwrap();
     std::fs::write(dir.join("CMakeLists.txt"), "").unwrap();
     std::fs::write(dir.join("Gemfile"), "").unwrap();
@@ -281,6 +290,19 @@ fn test_s3_object_has_reason_of_start_failures() {
         let reason = format!("{}: No such file or directory (os error 2)\n", command);
         assert!(received[0].ends_with(&reason), "{:?}: {}", args, received[0]);
     }
+}
+
+/// `server` exits with 0, but the task is not finished
+#[test]
+fn test_s3_object_of_task_stopped_by_ctrl_c() {
+    let (address, received) = start_server(handle_s3);
+    let endpoint = format!("http://{}", address);
+    let dir = tempfile::tempdir().unwrap();
+    let output = interrupt(dir.path(), &mut tk(dir.path(), &["cancelled"], &s3_env_vars(&endpoint)));
+    assert_eq!(output.status.code(), Some(130), "{:?}", output);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), INTERRUPTED);
+    let reason = "TK-100504: interrupted, and the remaining tasks are not executed";
+    assert_eq!(*received.lock().unwrap(), [format!("/bucket/id1 130 cancelled\nout-one\n{}\n", reason)]);
 }
 
 /// Tasks that are not found are never executed, and there is nothing to report

@@ -1,5 +1,5 @@
 use crate::command_utils::{
-    append_args, exit_code, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
+    append_args, exit_code, is_interrupted, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
     split_command_line, CommandOutput, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
@@ -816,6 +816,11 @@ impl<'a> Execution<'a> {
         let Some(command) = &task.command else {
             return true;
         };
+        // a dependency may handle Ctrl+C and succeed, such as a dev server
+        if is_interrupted() {
+            self.first_failure.lock().unwrap().get_or_insert_with(|| Err(KeeperError::Interrupted.into_report()));
+            return false;
+        }
         // the task itself is displayed by the caller
         let is_dependency = index + 1 < self.plan.tasks.len();
         if is_dependency {

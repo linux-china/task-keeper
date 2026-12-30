@@ -1,6 +1,9 @@
 //! Dependencies and npm scripts of `.vscode/tasks.json`
 #![cfg(unix)]
 
+mod common;
+
+use common::{interrupt, INTERRUPTED, SERVER};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -119,6 +122,35 @@ fn test_failed_dependency_stops_the_task() {
     assert_eq!(output.status.code(), Some(1), "{:?}", output);
     assert!(stderr(&output).contains("no-dir' does not exist"), "{:?}", output);
     assert!(!dir.join("built").exists());
+}
+
+#[test]
+fn test_ctrl_c_stops_the_task() {
+    for (task, code, message) in [
+        ("task", 130, INTERRUPTED),
+        ("sequence", 130, INTERRUPTED),
+        // the dependency `after server` is not finished
+        ("parallel", 130, INTERRUPTED),
+        // nothing is skipped, so the exit code is that of the last dependency
+        ("last", 0, ""),
+    ] {
+        let project = create_project(serde_json::json!([
+            {"label": "task", "type": "shell", "command": "touch executed", "dependsOn": ["server"]},
+            {"label": "sequence", "dependsOn": ["server", "next"], "dependsOrder": "sequence"},
+            {"label": "parallel", "dependsOn": ["other", "after server"]},
+            {"label": "last", "dependsOn": ["other", "server"], "dependsOrder": "sequence"},
+            {"label": "after server", "type": "shell", "command": "touch executed", "dependsOn": ["server"]},
+            {"label": "server", "type": "shell", "command": SERVER},
+            {"label": "next", "type": "shell", "command": "touch executed"},
+            {"label": "other", "type": "shell", "command": "echo other"}
+        ]));
+        let dir = project.path();
+        let output = interrupt(dir, command(dir, env!("CARGO_BIN_EXE_tk")).args(["-r", "vscode", task]));
+        assert_eq!(output.status.code(), Some(code), "{task}: {output:?}");
+        assert_eq!(stderr(&output), message, "{task}");
+        assert!(!dir.join("executed").exists(), "{task}: {output:?}");
+        assert!(!stdout(&output).contains("execute next"), "{task}: {output:?}");
+    }
 }
 
 #[test]

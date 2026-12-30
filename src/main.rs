@@ -234,6 +234,10 @@ fn main() {
                     );
                     std::process::exit(*code);
                 }
+                if let KeeperError::Interrupted = err.current_context() {
+                    eprintln!("{}", "[tk] interrupted, and the remaining tasks are not executed".bold().red());
+                    std::process::exit(err.current_context().exit_code());
+                }
                 eprintln!("{:#}", err);
                 std::process::exit(1);
             }

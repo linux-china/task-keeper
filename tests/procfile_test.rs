@@ -1,6 +1,9 @@
 //! Command lines of `Procfile` are written for a shell: they may start with a shell builtin, and use `$PORT`
 #![cfg(unix)]
 
+mod common;
+
+use common::{interrupt, INTERRUPTED, SERVER};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -97,4 +100,33 @@ fn test_comments_are_not_tasks() {
     let output = run(dir.path(), "# web");
     assert_eq!(output.status.code(), Some(1), "{:?}", output);
     assert_eq!(task_output(&run(dir.path(), "web"), "web"), "new\n");
+}
+
+/// Many dev servers handle Ctrl+C, and exit with 0
+#[test]
+fn test_ctrl_c_stops_the_following_tasks() {
+    for (tasks, code, stderr) in [
+        (&["web", "after"][..], 130, INTERRUPTED),
+        // `both` of README.md is executed after that of Procfile
+        (&["both"], 130, INTERRUPTED),
+        // nothing is skipped, so the exit code is that of the task
+        (&["web"], 0, ""),
+        (&["before", "web"], 0, ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let procfile = format!("web: {SERVER}\nboth: {SERVER}\nbefore: true\nafter: touch executed\n");
+        std::fs::write(dir.path().join("Procfile"), procfile).unwrap();
+        std::fs::write(dir.path().join("README.md"), "```shell {#both}\ntouch executed\n```\n").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+        command
+            .args(tasks)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env_remove("TK_TASK_ID")
+            .stdin(Stdio::null());
+        let output = interrupt(dir.path(), &mut command);
+        assert_eq!(output.status.code(), Some(code), "{tasks:?}: {output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), stderr, "{tasks:?}");
+        assert!(!dir.path().join("executed").exists(), "{tasks:?}: {output:?}");
+    }
 }

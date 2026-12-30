@@ -1,6 +1,9 @@
 //! CMake tasks, executed with stubs of `cmake` and `conan`
 #![cfg(unix)]
 
+mod common;
+
+use common::{interrupt, INTERRUPTED, SERVER};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -41,8 +44,8 @@ fn create_project() -> tempfile::TempDir {
     dir
 }
 
-/// Run the task, and return whether it succeeds and the executed cmake commands.
-fn run_tk(dir: &Path, task: &str, binary_dir: Option<&str>) -> (bool, Vec<String>) {
+/// Command to run the task, and executed cmake commands are saved to `cmake.log`.
+fn tk(dir: &Path, task: &str) -> Command {
     let log = dir.join("cmake.log");
     std::fs::write(&log, "").unwrap();
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
@@ -55,12 +58,22 @@ fn run_tk(dir: &Path, task: &str, binary_dir: Option<&str>) -> (bool, Vec<String
         .env("HOME", dir)
         .env_remove("TK_TASK_ID")
         .env_remove("CMAKE_BINARY_DIR");
+    command
+}
+
+fn executed(dir: &Path) -> Vec<String> {
+    let commands = std::fs::read_to_string(dir.join("cmake.log")).unwrap();
+    commands.lines().map(str::to_string).collect()
+}
+
+/// Run the task, and return whether it succeeds and the executed cmake commands.
+fn run_tk(dir: &Path, task: &str, binary_dir: Option<&str>) -> (bool, Vec<String>) {
+    let mut command = tk(dir, task);
     if let Some(binary_dir) = binary_dir {
         command.env("CMAKE_BINARY_DIR", binary_dir);
     }
     let output = command.output().unwrap();
-    let commands = std::fs::read_to_string(&log).unwrap();
-    (output.status.success(), commands.lines().map(str::to_string).collect())
+    (output.status.success(), executed(dir))
 }
 
 const CONFIGURE: &str = "cmake -B cmake-build-debug -DCMAKE_BUILD_TYPE=Debug";
@@ -100,6 +113,18 @@ fn test_build_after_failed_configuration() {
         run_tk(dir, "build", None),
         (true, vec![CONFIGURE.to_string(), BUILD.to_string()])
     );
+}
+
+/// Steps of Gradle, Meson and uv scripts are executed in the same way.
+#[test]
+fn test_ctrl_c_during_configuration() {
+    let project = create_project();
+    let dir = project.path();
+    std::fs::write(dir.join("bin/cmake"), format!("#!/bin/sh\necho \"cmake $*\" >> \"$LOG\"\n{SERVER}\n")).unwrap();
+    let output = interrupt(dir, &mut tk(dir, "build"));
+    assert_eq!(executed(dir), [CONFIGURE], "{output:?}");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), INTERRUPTED);
 }
 
 #[test]

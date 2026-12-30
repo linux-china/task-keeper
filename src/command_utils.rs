@@ -39,14 +39,18 @@ impl CommandOutput {
     }
 
     /// Run the next step of the same task if this one succeeds. The outputs are joined,
-    /// and the status is that of the last executed step. If the next step can't be run,
-    /// the output of this one is attached to the error, see `describe_failure`.
+    /// and the status is that of the last executed step. If the next step can't be run, or it's cancelled
+    /// by Ctrl+C, the output of this one is attached to the error, see `describe_failure`.
     pub fn and_then(
         self,
         next_step: impl FnOnce() -> Result<CommandOutput, Report<KeeperError>>,
     ) -> Result<CommandOutput, Report<KeeperError>> {
         if !self.status.success() {
             return Ok(self);
+        }
+        // this step may handle Ctrl+C and succeed
+        if is_interrupted() {
+            return Err(KeeperError::Interrupted.into_report().attach_opaque(self));
         }
         let next = match next_step() {
             Ok(next) => next,

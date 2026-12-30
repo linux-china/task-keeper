@@ -83,8 +83,7 @@ pub fn send_notification(
         Ok(output) => (exit_code(&output.status), output.stdout.clone(), output.stderr.clone()),
         Err(err) => {
             let (stdout, stderr) = describe_failure(err);
-            // the exit code of tk for such a task
-            (1, stdout, Some(stderr))
+            (err.current_context().exit_code(), stdout, Some(stderr))
         }
     };
     // Create a notification object
