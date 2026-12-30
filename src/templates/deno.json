@@ -1,6 +1,6 @@
 {
   "importMap": "import_map.json",
   "tasks": {
-    "demo": "demo run demo.mjs"
+    "demo": "deno run demo.mjs"
   }
 }
