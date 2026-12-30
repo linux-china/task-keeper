@@ -33,8 +33,13 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     if which::which("mmake").is_ok() {
         return list_tasks_by_mmake();
     }
-    let args = ["-pRrq"];
+    // The goal is the file itself, instead of the default target, whose recipe may have `$(error)`. So errors with
+    // a line number are only those of reading the file, and targets after that line are missing in the output.
+    let args = ["-pRrq", "Makefile"];
     let output = capture_command_output("make", &args)?;
+    if is_invalid_makefile(&String::from_utf8_lossy(&output.stderr)) {
+        ensure_tasks_listed("make", &args, &output)?;
+    }
     let makefile_meta_text = String::from_utf8_lossy(&output.stdout);
     let re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*:.*").unwrap();
 
@@ -45,12 +50,17 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .filter(|task_name| task_name != "Makefile")
         .map(|task_name| task!(task_name, "make"))
         .collect();
-    // the exit code is 1 if the default target is not up to date, and targets are printed even if it's 2,
-    // such as for a missing prerequisite
+    // the exit code is 1 if the file itself is not up to date, and targets are printed even if it's 2,
+    // such as for a missing file of `include`
     if tasks.is_empty() && output.status.code() != Some(1) {
         ensure_tasks_listed("make", &args, &output)?;
     }
     Ok(tasks)
+}
+
+/// Whether make stopped at a line of the file, such as `Makefile:4: *** missing separator.  Stop.`
+fn is_invalid_makefile(stderr: &str) -> bool {
+    Regex::new(r"(?m)^[^:\n]+:\d+: \*\*\* ").unwrap().is_match(stderr)
 }
 
 fn list_tasks_by_mmake() -> Result<Vec<Task>, Report<KeeperError>> {
@@ -100,6 +110,24 @@ mod tests {
     fn test_parse() {
         if let Ok(tasks) = list_tasks() {
             println!("{:?}", tasks);
+        }
+    }
+
+    #[test]
+    fn test_is_invalid_makefile() {
+        for stderr in [
+            "Makefile:4: *** missing separator.  Stop.\n",
+            "warning\nmk/rules.mk:12: *** missing 'endif'.  Stop.\n",
+        ] {
+            assert!(is_invalid_makefile(stderr), "{}", stderr);
+        }
+        for stderr in [
+            "",
+            "Makefile:3: nope.mk: No such file or directory\nmake: *** No rule to make target 'nope.mk'.  Stop.\n",
+            "make: *** [Makefile:3: build] Error 1\n",
+            "make[1]: *** No rule to make target 'x'.  Stop.\n",
+        ] {
+            assert!(!is_invalid_makefile(stderr), "{}", stderr);
         }
     }
 

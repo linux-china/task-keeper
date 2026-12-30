@@ -172,7 +172,8 @@ then you can run `e mvn spring-boot:run` to run your project.
 * add dependency: `tk add dependency` or `tk -D add dependency` or `tk --runner=npm add dependency`
 
 **Attention**: if package manager's task name is in a task runner, and task keeper will not execute package manager's
-command.
+command. If tasks of a runner can't be listed, such as for a syntax error in `justfile`, `tk clean` fails instead of executing
+`cargo clean`, because `justfile` may have its own `clean`. Please use `tk -r cargo clean` in this case.
 
 ### Apache Maven
 
@@ -486,6 +487,8 @@ including the command line after double dash, such as `tk -- npm run build`.
 If the task can't be started, such as a missing command, the status is 1 and the reason is in `stderr`.
 
 * NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject. One message for each task.
+  If the message is larger than `max_payload` of the server, 1 MB by default, only the end of `stdout` and `stderr` is kept, and
+  `truncated` is `true`.
 * Output saved on OSS: `TK_TASK_ID` environment variable to set OSS object name, such as `tasks/random-uuid`.
   With multiple tasks, such as `tk lint test`, the object contains outputs of all tasks.
   Exit code of the first failed task, or 0, and task names are saved as metadata `x-amz-meta-status` and `x-amz-meta-command`.

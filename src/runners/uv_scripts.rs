@@ -48,10 +48,8 @@ fn find_script(pyproject: &PyProjectToml, script_name: &str) -> Result<Script, R
     let script_value = pyproject
         .get_uv_script(script_name)
         .ok_or_else(|| KeeperError::TaskNotFound(script_name.to_owned()).into_report())?;
-    get_script_cmd(&script_value).ok_or_else(|| {
-        KeeperError::FailedToRunTasks(format!("invalid script definition: {}", script_name))
-            .into_report()
-    })
+    get_script_cmd(&script_value)
+        .map_err(|reason| script_error(&format!("invalid script definition: {}, {}", script_name, reason)))
 }
 
 fn script_error(message: &str) -> Report<KeeperError> {
@@ -85,38 +83,43 @@ fn get_command_and_args(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-pub fn get_script_cmd(tom_value: &Value) -> Option<Script> {
-    match &tom_value {
+/// Environment variables from `env`. Numbers and booleans are converted to strings, such as `PORT = 8000`,
+/// and other types are reported by the name of the variable, instead of being ignored.
+fn parse_env_vars(env: &Value) -> Result<EnvVars, String> {
+    let Value::Table(env_table) = env else {
+        return Err(format!("`env` must be a table, not {}", env.type_str()));
+    };
+    env_table
+        .iter()
+        .map(|(name, value)| match value {
+            Value::String(text) => Ok((name.clone(), text.clone())),
+            Value::Integer(_) | Value::Float(_) | Value::Boolean(_) => Ok((name.clone(), value.to_string())),
+            _ => Err(format!("`{}` in `env` must be a string, number or boolean, not {}", name, value.type_str())),
+        })
+        .collect()
+}
+
+/// Parse the definition of a script, or return the reason why it's invalid.
+pub fn get_script_cmd(toml_value: &Value) -> Result<Script, String> {
+    let env_vars = toml_value.get("env").map_or_else(|| Ok(EnvVars::new()), parse_env_vars)?;
+    parse_script_cmd(toml_value, env_vars).ok_or_else(|| "unsupported value or unclosed quotes".to_owned())
+}
+
+fn parse_script_cmd(toml_value: &Value, env_vars: EnvVars) -> Option<Script> {
+    match toml_value {
         Value::String(_) | Value::Array(_) => {
-            Some(Script::Cmd(get_command_and_args(tom_value)?, HashMap::new(), None))
+            Some(Script::Cmd(get_command_and_args(toml_value)?, env_vars, None))
         }
         Value::Table(table) => {
             // relative to the project root, and loaded when the script runs
             let env_file: EnvFile = table.get("env-file").and_then(Value::as_str).map(PathBuf::from);
-            let env_hash_map: HashMap<String, String> = if let Some(env) = table.get("env") {
-                match env {
-                    Value::Table(env_table) => env_table
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            if let Value::String(s) = v {
-                                Some((k.clone(), s.clone()))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect(),
-                    _ => HashMap::new(),
-                }
-            } else {
-                HashMap::new()
-            };
             if let Some(cmd) = table.get("cmd") {
-                Some(Script::Cmd(get_command_and_args(cmd)?, env_hash_map, env_file))
+                Some(Script::Cmd(get_command_and_args(cmd)?, env_vars, env_file))
             } else if let Some(call) = table.get("call") {
                 match call {
                     Value::String(call_text) => {
                         let callable = call_text.to_string();
-                        return Some(Script::Call(callable, env_hash_map, env_file));
+                        return Some(Script::Call(callable, env_vars, env_file));
                     }
                     _ => None,
                 }
@@ -337,11 +340,29 @@ serve = { cmd = "flask run", env-file = ".env.dev", env = { PORT = "8000" } }
 "#,
         );
         match get_script_cmd(&project.get_uv_script("serve").unwrap()) {
-            Some(Script::Cmd(_, env_vars, env_file)) => {
+            Ok(Script::Cmd(_, env_vars, env_file)) => {
                 assert_eq!(env_file, Some(PathBuf::from(".env.dev")));
                 assert_eq!(env_vars.get("PORT").map(String::as_str), Some("8000"));
             }
             other => panic!("unexpected script: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_env_vars() {
+        let parse = |env: &str| parse_env_vars(&toml::from_str::<Value>(env).unwrap()["env"]);
+        let env_vars = parse("env = { PORT = 8000, DEBUG = true, RATIO = 1.0, NAME = '', TEXT = '08' }").unwrap();
+        for (name, value) in [("PORT", "8000"), ("DEBUG", "true"), ("RATIO", "1.0"), ("NAME", ""), ("TEXT", "08")] {
+            assert_eq!(env_vars.get(name).map(String::as_str), Some(value), "{}", name);
+        }
+        assert_eq!(env_vars.len(), 5);
+        for (env, reason) in [
+            ("env = { A = 'a', HOSTS = ['a', 'b'] }", "`HOSTS` in `env` must be a string, number or boolean, not array"),
+            ("env = { DB = { PORT = 1 } }", "`DB` in `env` must be a string, number or boolean, not table"),
+            ("env = { DAY = 2026-12-30 }", "`DAY` in `env` must be a string, number or boolean, not datetime"),
+            ("env = 'PORT=8000'", "`env` must be a table, not string"),
+        ] {
+            assert_eq!(parse(env).unwrap_err(), reason);
         }
     }
 
@@ -398,7 +419,7 @@ b = { chain = ["a"] }
     }
 
     fn parse_script(project: &PyProjectToml, name: &str) -> Option<Script> {
-        get_script_cmd(&project.get_uv_script(name).unwrap())
+        get_script_cmd(&project.get_uv_script(name).unwrap()).ok()
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::command_utils::is_interrupted;
 use crate::common::notification::send_notification;
+use crate::common::parse_pyproject_toml;
 use crate::errors::KeeperError;
 use crate::managers::ManagerTask;
 use crate::models::Task;
@@ -19,6 +20,16 @@ enum TaskTarget {
     Manager(&'static str, ManagerTask),
 }
 
+/// Tasks of available runners
+#[derive(Default)]
+pub struct RunnerTasks {
+    /// names of runners and their tasks
+    pub tasks: HashMap<String, Vec<Task>>,
+    /// Runners whose tasks can't be listed, such as for a syntax error in `justfile`. Runners whose command is
+    /// not installed are not included.
+    pub failed_runners: Vec<&'static str>,
+}
+
 /// Task of package managers that continues with the other managers after a failure. npm, pnpm, Yarn 1, Bundler
 /// and Hex exit with 1 if there are outdated dependencies, and it can't be told from an error.
 const OUTDATED: &str = "outdated";
@@ -32,8 +43,8 @@ pub fn run_tasks(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
-    let all_tasks = list_all_runner_tasks(cli_runner, true)?;
-    let targets = find_all_targets(cli_runner, target_task_names, &all_tasks)?;
+    let runner_tasks = list_all_runner_tasks(cli_runner, true)?;
+    let targets = find_all_targets(cli_runner, target_task_names, &runner_tasks)?;
     let several_managers = targets.iter().filter(|(task_name, _)| *task_name == OUTDATED).count() > 1;
     let mut outdated_failure = None;
     for (task_name, target) in targets {
@@ -80,12 +91,12 @@ fn describe_outdated_failure(manager: &str, err: &Report<KeeperError>) -> String
 fn find_all_targets<'a>(
     cli_runner: &str,
     task_names: &[&'a str],
-    all_tasks: &HashMap<String, Vec<Task>>,
+    runner_tasks: &RunnerTasks,
 ) -> Result<Vec<(&'a str, TaskTarget)>, Report<KeeperError>> {
     let mut all_targets = vec![];
     let mut missing_names = vec![];
     for task_name in task_names {
-        let targets = find_targets(cli_runner, task_name, all_tasks)?;
+        let targets = find_targets(cli_runner, task_name, runner_tasks)?;
         if targets.is_empty() {
             missing_names.push(*task_name);
         }
@@ -99,11 +110,15 @@ fn find_all_targets<'a>(
 
 /// Find task runners that have the task, or package managers that support it if there is no such runner.
 /// Wildcard tasks of go-task, such as `start:*`, are used only if no runner has a task with the exact name.
+///
+/// Package managers are refused if tasks of any runner can't be listed, because it may have the task: `tk clean`
+/// should not execute `cargo clean` if `clean` is in an invalid `justfile`. They can still be given by `--runner`.
 fn find_targets(
     cli_runner: &str,
     task_name: &str,
-    all_tasks: &HashMap<String, Vec<Task>>,
+    runner_tasks: &RunnerTasks,
 ) -> Result<Vec<TaskTarget>, Report<KeeperError>> {
+    let all_tasks = &runner_tasks.tasks;
     let mut runners: Vec<TaskTarget> = RUNNERS
         .iter()
         .map(|runner| runner.name)
@@ -128,12 +143,29 @@ fn find_targets(
     }
     let manager_allowed = cli_runner.is_empty() || managers::MANAGERS.iter().any(|manager| manager.name == cli_runner);
     if manager_allowed && managers::COMMANDS.contains(&task_name) {
-        return Ok(managers::find_tasks(cli_runner, task_name)?
+        let manager_tasks = managers::find_tasks(cli_runner, task_name)?;
+        if cli_runner.is_empty() && !manager_tasks.is_empty() && !runner_tasks.failed_runners.is_empty() {
+            let managers: Vec<&str> = manager_tasks.iter().map(|(manager, _)| *manager).collect();
+            return Err(refuse_managers(task_name, &managers, &runner_tasks.failed_runners));
+        }
+        return Ok(manager_tasks
             .into_iter()
             .map(|(manager, task)| TaskTarget::Manager(manager, task))
             .collect());
     }
     Ok(vec![])
+}
+
+/// The reason why runners failed is already displayed.
+fn refuse_managers(task_name: &str, managers: &[&str], failed_runners: &[&str]) -> Report<KeeperError> {
+    let commands: Vec<String> = managers.iter().map(|manager| format!("`tk -r {} {}`", manager, task_name)).collect();
+    KeeperError::FailedToRunTasks(format!(
+        "tasks of {} can't be listed, and `{}` may be one of them. Please fix it, or run {} for the package manager",
+        failed_runners.join(", "),
+        task_name,
+        commands.join(" or ")
+    ))
+    .into_report()
 }
 
 fn contains_task(runner: &str, tasks: &[Task], task_name: &str) -> bool {
@@ -166,8 +198,8 @@ pub fn run_runner_task(
 pub fn list_all_runner_tasks(
     cli_runner: &str,
     error_display: bool,
-) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
-    let mut all_tasks = HashMap::new();
+) -> Result<RunnerTasks, KeeperError> {
+    let mut runner_tasks = RunnerTasks::default();
     thread::scope(|scope| {
         let listings: Vec<_> = RUNNERS
             .iter()
@@ -183,7 +215,10 @@ pub fn list_all_runner_tasks(
             match listing {
                 Ok(thread) => {
                     let result = thread.join().unwrap_or_else(|panic| resume_unwind(panic));
-                    insert_runner_tasks(&mut all_tasks, runner, result, error_display);
+                    if result.is_err() {
+                        runner_tasks.failed_runners.push(runner);
+                    }
+                    insert_runner_tasks(&mut runner_tasks.tasks, runner, result, error_display);
                 }
                 Err(problem) if error_display => {
                     println!("{}", format!("[tk] {}", problem).bold().red())
@@ -192,7 +227,11 @@ pub fn list_all_runner_tasks(
             }
         }
     });
-    Ok(all_tasks)
+    // its runners, such as poe, are not available if it's invalid, and the warning is already displayed
+    if cli_runner.is_empty() && parse_pyproject_toml().is_err() {
+        runner_tasks.failed_runners.push("pyproject.toml");
+    }
+    Ok(runner_tasks)
 }
 
 /// List tasks to be displayed. Hidden tasks are excluded, but they can still be executed by name.
@@ -200,7 +239,7 @@ pub fn list_visible_runner_tasks(
     cli_runner: &str,
     error_display: bool,
 ) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
-    let mut all_tasks = list_all_runner_tasks(cli_runner, error_display)?;
+    let mut all_tasks = list_all_runner_tasks(cli_runner, error_display)?.tasks;
     all_tasks.retain(|_, tasks| {
         tasks.retain(|task| !task.hidden);
         !tasks.is_empty()
@@ -270,7 +309,17 @@ mod tests {
         task_names: &[&str],
         all_tasks: &HashMap<String, Vec<Task>>,
     ) -> Result<Vec<String>, String> {
-        find_all_targets(cli_runner, task_names, all_tasks)
+        target_names_with_failures(cli_runner, task_names, all_tasks, &[])
+    }
+
+    fn target_names_with_failures(
+        cli_runner: &str,
+        task_names: &[&str],
+        all_tasks: &HashMap<String, Vec<Task>>,
+        failed_runners: &[&'static str],
+    ) -> Result<Vec<String>, String> {
+        let runner_tasks = RunnerTasks { tasks: all_tasks.clone(), failed_runners: failed_runners.to_vec() };
+        find_all_targets(cli_runner, task_names, &runner_tasks)
             .map(|targets| {
                 targets
                     .into_iter()
@@ -332,6 +381,26 @@ mod tests {
         // only go-task supports wildcards
         assert_eq!(target_names("npm", &["start:db"], &all_tasks), not_found("start:db"));
         assert_eq!(target_names("", &["lint:js", "start"], &all_tasks), not_found("lint:js"));
+    }
+
+    #[test]
+    fn test_package_managers_are_refused_if_a_runner_failed() {
+        // tests run in a Cargo project
+        let all_tasks = HashMap::from([("make".to_owned(), vec![task!("hello", "make"), task!("test", "make")])]);
+        let find = |cli_runner: &str, task_names: &[&str]| {
+            target_names_with_failures(cli_runner, task_names, &all_tasks, &["just", "task"])
+        };
+        for task_names in [&["clean"][..], &["hello", "clean"]] {
+            let err = find("", task_names).unwrap_err();
+            assert!(err.contains("tasks of just, task can't be listed, and `clean` may be one of them"), "{}", err);
+            assert!(err.contains("`tk -r cargo clean`"), "{}", err);
+        }
+        assert_eq!(find("cargo", &["clean"]).unwrap(), ["cargo:clean"]);
+        // tasks of other runners are still available
+        assert_eq!(find("", &["hello", "test"]).unwrap(), ["make:hello", "make:test"]);
+        // no package manager has the task
+        let not_found = KeeperError::TaskNotFound("skills".to_owned()).to_string();
+        assert_eq!(find("", &["skills"]).unwrap_err(), not_found);
     }
 
     #[test]

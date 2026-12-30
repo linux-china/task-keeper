@@ -132,3 +132,60 @@ fn test_failure_without_output() {
     let text = list_tasks(dir.path());
     assert!(text.contains("\"--tasks-simple\", exit code 1\n"), "{text}");
 }
+
+/// `clean` may be in the invalid file, so `cargo clean` is not executed unless the package manager is given.
+#[test]
+fn test_package_managers_are_not_executed_after_failures() {
+    let just = "error: expected '*', but found '='\n ——▶ justfile:4:5";
+    // make stops at the invalid line, and prints targets before it
+    let makefile = "build:\n\techo b\nfoo bar\nclean:\n\techo custom\n";
+    let make = "Makefile:3: *** missing separator.  Stop.";
+    let poe = "[tool.poe.tasks]\nclean = 'echo\n";
+    // task files, command, stdout, stderr, exit code, the name in the message, and the displayed reason
+    for (files, command, stdout, stderr, exit_code, name, reason) in [
+        (&[("justfile", "")][..], "just", "", just, 1, "just", just),
+        (&[("Makefile", makefile)], "make", "build:\n", make, 2, "make", make),
+        (&[(".vscode/tasks.json", "{")], "just", "", "", 0, "vscode", "failed to parse .vscode/tasks.json"),
+        (&[("pyproject.toml", poe)], "just", "", "", 0, "pyproject.toml", "pyproject.toml is ignored"),
+    ] {
+        let dir = create_project(files, &format!("fake-bin/{command}"), stdout, stderr, exit_code);
+        std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+        write_script(&dir.path().join("fake-bin/cargo"), "cargo executed", "", 0);
+        // no task is executed, even if it's before `clean`
+        for args in [&["clean"][..], &["hello", "clean"]] {
+            let output = run_tk(dir.path(), args);
+            let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+            assert_eq!(output.status.code(), Some(1), "{name}: {text}");
+            assert!(!text.contains("[tk] execute") && !text.contains("cargo executed"), "{name}: {text}");
+            assert!(text.contains(reason), "{name}: {text}");
+            assert!(text.contains(&format!("tasks of {name} can't be listed, and `clean` may be")), "{name}: {text}");
+            assert!(text.contains("`tk -r cargo clean`"), "{name}: {text}");
+        }
+        let output = run_tk(dir.path(), &["-r", "cargo", "clean"]);
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("cargo executed"), "{name}: {output:?}");
+        // tasks of other runners are not affected
+        let output = run_tk(dir.path(), &["hello"]);
+        assert!(output.status.success(), "{name}: {output:?}");
+    }
+}
+
+/// It's not a failure of the file if the command is not installed, which is usual for projects with several runners.
+#[test]
+fn test_package_managers_are_executed_if_a_runner_is_not_installed() {
+    // `ant` is not installed
+    let dir = create_project(&[("build.xml", "<project/>"), ("Cargo.toml", "")], "fake-bin/cargo", "cargo executed", "", 0);
+    let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+        .arg("clean")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        // `cat` of the stub is from /bin
+        .env("PATH", format!("{}:/bin", dir.path().join("fake-bin").display()))
+        .env_remove("TK_TASK_ID")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("ant(") && stdout.contains("cargo executed"), "{output:?}");
+}

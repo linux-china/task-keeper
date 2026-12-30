@@ -14,7 +14,7 @@ macro_rules! task {
     };
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Task {
     pub name: String,
     pub runner: String,

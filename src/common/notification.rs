@@ -29,7 +29,7 @@ static TASK_ID: OnceLock<String> = OnceLock::new();
 /// Tasks finished by this process, whose outputs are saved to the same S3 object
 static FINISHED_TASKS: Mutex<Vec<FinishedTask>> = Mutex::new(Vec::new());
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct Notification {
     task_id: String,
     command_name: String,
@@ -37,6 +37,8 @@ struct Notification {
     status: i32,
     stdout: Option<String>,
     stderr: Option<String>,
+    /// Whether only the end of `stdout` or `stderr` is included, because of the size limit of messages
+    truncated: bool,
 }
 
 struct FinishedTask {
@@ -93,6 +95,7 @@ pub fn send_notification(
         status,
         stdout,
         stderr,
+        truncated: false,
     };
     // a connection closed by the server is an error, and it should not terminate tk by SIGPIPE
     let _sigpipe = SigpipeIgnoredGuard::new();
@@ -144,13 +147,61 @@ async fn with_timeout<T>(
 async fn send_nats_message(nats_url: &str, notification: &Notification, timeout: Duration) -> anyhow::Result<()> {
     with_timeout(timeout, async {
         let client = async_nats::connect(nats_url).await?;
-        client
-            .publish("task-keeper", serde_json::to_vec(notification)?.into())
-            .await?;
+        // the limit is sent by the server when it's connected
+        let payload = to_payload(notification, client.max_payload())?;
+        client.publish("task-keeper", payload.into()).await?;
         client.flush().await?;
         Ok(())
     })
     .await
+}
+
+/// JSON of the notification, which is refused by the server if it's larger than `max_payload`. In this case only
+/// the end of outputs is kept, where the reason of a failure usually is, so the status is always received.
+fn to_payload(notification: &Notification, max_payload: usize) -> serde_json::Result<Vec<u8>> {
+    let payload = serde_json::to_vec(notification)?;
+    if payload.len() <= max_payload {
+        return Ok(payload);
+    }
+    let stdout = notification.stdout.as_deref().unwrap_or_default();
+    let stderr = notification.stderr.as_deref().unwrap_or_default();
+    let (stdout_len, stderr_len) = (json_len(stdout), json_len(stderr));
+    let available = max_payload.saturating_sub(payload.len() - stdout_len - stderr_len);
+    // a half for each of them, and what is not used by one is available for the other
+    let stdout_limit = (available / 2).max(available.saturating_sub(stderr_len));
+    let stderr_limit = available - stdout_len.min(stdout_limit);
+    serde_json::to_vec(&Notification {
+        stdout: notification.stdout.as_ref().map(|_| json_tail(stdout, stdout_limit).to_owned()),
+        stderr: notification.stderr.as_ref().map(|_| json_tail(stderr, stderr_limit).to_owned()),
+        truncated: true,
+        ..notification.clone()
+    })
+}
+
+/// Bytes of the character in a JSON string: line breaks, quotes and colors of the output are escaped.
+fn json_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
+
+/// Bytes of the text in a JSON string, without quotes around it
+fn json_len(text: &str) -> usize {
+    text.chars().map(json_char_len).sum()
+}
+
+/// The longest end of the text that takes no more than `limit` bytes in a JSON string
+fn json_tail(text: &str, limit: usize) -> &str {
+    let mut len = 0;
+    for (index, c) in text.char_indices().rev() {
+        len += json_char_len(c);
+        if len > limit {
+            return &text[index + c.len_utf8()..];
+        }
+    }
+    text
 }
 
 /// Save outputs of all finished tasks, because the object name is the same for `tk a b`.
@@ -307,10 +358,72 @@ mod tests {
             status: 0,
             stdout: None,
             stderr: None,
+            truncated: false,
         };
         let result = send_nats_message(&address, &notification, timeout).await;
         assert_eq!(result.unwrap_err().to_string(), "not finished in 0.2 seconds");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn test_json_len() {
+        let text: String = ('\0'..='\u{ff}').chain("中文😀\u{2028}".chars()).collect();
+        for c in text.chars() {
+            assert_eq!(json_char_len(c), serde_json::to_string(&c).unwrap().len() - 2, "{:?}", c);
+        }
+        assert_eq!(json_len(&text), serde_json::to_string(&text).unwrap().len() - 2);
+        assert_eq!(json_tail("a中\nb", 3), "\nb");
+        // characters are never split
+        assert_eq!(json_tail("a中\nb", 5), "\nb");
+        assert_eq!(json_tail("a中\nb", 6), "中\nb");
+        assert_eq!(json_tail("a中\nb", 7), "a中\nb");
+        assert_eq!(json_tail("a中\nb", 0), "");
+    }
+
+    #[test]
+    fn test_payload_is_limited() {
+        let payload = |stdout: Option<&str>, stderr: Option<&str>, max_payload: usize| {
+            let notification = Notification {
+                task_id: "id1".to_owned(),
+                command_name: "build".to_owned(),
+                command_args: vec!["--release".to_owned()],
+                status: 3,
+                stdout: stdout.map(str::to_owned),
+                stderr: stderr.map(str::to_owned),
+                truncated: false,
+            };
+            let payload = to_payload(&notification, max_payload).unwrap();
+            let message: Notification = serde_json::from_slice(&payload).unwrap();
+            assert_eq!((message.task_id.as_str(), message.status), ("id1", 3));
+            (payload.len(), message)
+        };
+        // line breaks and colors take more bytes in JSON
+        let long = "\u{1b}[31m错误\"\n".repeat(1000);
+        let (size, message) = payload(Some("out"), Some(&long), 100_000);
+        assert!(!message.truncated);
+        // the limit is inclusive
+        assert_eq!(payload(Some("out"), Some(&long), size).1.stderr.unwrap(), long);
+        assert!(payload(Some("out"), Some(&long), size - 1).1.truncated);
+
+        // the short one is complete, and the other uses the rest
+        for (stdout, stderr) in [("out", long.as_str()), (long.as_str(), "err")] {
+            let (size, message) = payload(Some(stdout), Some(stderr), 1000);
+            assert!(message.truncated && size <= 1000 && size > 990, "{}", size);
+            let (stdout_tail, stderr_tail) = (message.stdout.unwrap(), message.stderr.unwrap());
+            assert!(stdout.ends_with(&stdout_tail) && stderr.ends_with(&stderr_tail));
+            assert_eq!(stdout_tail == stdout, stdout == "out");
+            assert_eq!(stderr_tail == stderr, stderr == "err");
+        }
+        // a half for each of them
+        let (size, message) = payload(Some(&long), Some(&long), 1000);
+        assert!(message.truncated && size <= 1000 && size > 980, "{}", size);
+        assert!(message.stdout.unwrap().len().abs_diff(message.stderr.unwrap().len()) < 10);
+        // a missing output is still missing
+        let (_, message) = payload(None, Some(&long), 1000);
+        assert!(message.stdout.is_none() && message.stderr.is_some());
+        // nothing is left for outputs
+        let (_, message) = payload(Some("out"), Some(&long), 10);
+        assert_eq!((message.stdout.as_deref(), message.stderr.as_deref()), (Some(""), Some("")));
     }
 
     #[test]

@@ -78,3 +78,20 @@ fn test_invalid_file_is_reported_once() {
     let output = run_tk(pyproject, &["poetry"], &["--doctor"]);
     assert!(stdout(&output).contains("1 problems found!"), "{output:?}");
 }
+
+/// Numbers and booleans were ignored, and `$PORT` was empty
+#[test]
+fn test_env_of_rye_scripts() {
+    let script = |env: &str| {
+        format!("[tool.rye.scripts]\nserve = {{ cmd = ['sh', '-c', 'echo $PORT $DEBUG $RATIO'], env = {env} }}\n")
+    };
+    let output = run_tk(&script("{ PORT = 8000, DEBUG = true, RATIO = 1.5 }"), &["uv"], &["serve"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout(&output).ends_with("\n8000 true 1.5\n"), "{output:?}");
+    // the script is not executed without the variable
+    let output = run_tk(&script("{ PORT = [8000], DEBUG = true }"), &["uv"], &["serve"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!stdout(&output).contains("true"), "{output:?}");
+    let reason = "invalid script definition: serve, `PORT` in `env` must be a string, number or boolean, not array";
+    assert!(stderr(&output).contains(reason), "{output:?}");
+}

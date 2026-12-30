@@ -60,6 +60,24 @@ fn handle_s3(stream: TcpStream, received: &Received) {
 
 /// Record `<task_id> <command_name> <status>` of published messages.
 fn handle_nats(stream: TcpStream, received: &Received) {
+    serve_nats(stream, |payload| {
+        let message: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(message["truncated"], false);
+        received.lock().unwrap().push(format!(
+            "{} {} {}",
+            message["task_id"].as_str().unwrap(),
+            message["command_name"].as_str().unwrap(),
+            message["status"]
+        ));
+    });
+}
+
+/// Record JSON of published messages.
+fn handle_nats_json(stream: TcpStream, received: &Received) {
+    serve_nats(stream, |payload| received.lock().unwrap().push(payload));
+}
+
+fn serve_nats(stream: TcpStream, on_message: impl Fn(String)) {
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let info = r#"INFO {"server_id":"1","version":"2.10.0","max_payload":1048576,"proto":1}"#;
@@ -72,13 +90,8 @@ fn handle_nats(stream: TcpStream, received: &Received) {
             let size: usize = line.split_whitespace().last().unwrap().parse().unwrap();
             let mut payload = vec![0; size + 2];
             reader.read_exact(&mut payload).unwrap();
-            let message: serde_json::Value = serde_json::from_slice(&payload[..size]).unwrap();
-            received.lock().unwrap().push(format!(
-                "{} {} {}",
-                message["task_id"].as_str().unwrap(),
-                message["command_name"].as_str().unwrap(),
-                message["status"]
-            ));
+            payload.truncate(size);
+            on_message(String::from_utf8(payload).unwrap());
         }
         line.clear();
     }
@@ -114,6 +127,8 @@ fn write_tasks(dir: &Path) {
         ("b", "echo out-b >&2; exit 3"),
         ("same-id", "$TK a"),
         ("other-id", "TK_TASK_ID=id2 $TK a"),
+        // 1.4 MB, and more in JSON because of line breaks
+        ("large", "yes 日志 | head -n 200000; echo end; echo reason >&2; exit 3"),
     ];
     let text: String = tasks
         .iter()
@@ -322,6 +337,34 @@ fn test_nats_messages() {
         let output = run_tk(&args, &[("NATS_URL", &address)]);
         assert_eq!(*received.lock().unwrap(), messages, "{:?} {:?}", args, output);
     }
+}
+
+/// The server refuses messages larger than `max_payload`, and the status was lost
+#[test]
+fn test_large_output_is_truncated_for_nats() {
+    let (nats_address, messages) = start_server(handle_nats_json);
+    let (s3_address, objects) = start_server(handle_s3);
+    let endpoint = format!("http://{}", s3_address);
+    let mut env_vars = s3_env_vars(&endpoint).to_vec();
+    env_vars.push(("NATS_URL", &nats_address));
+    let output = run_tk(&["large"], &env_vars);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("Failed to send"), "{}", stderr);
+
+    let messages = messages.lock().unwrap();
+    assert_eq!(messages.len(), 1);
+    // as large as possible
+    assert!((1048576 - 10..=1048576).contains(&messages[0].len()), "{}", messages[0].len());
+    let message: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+    assert_eq!((&message["status"], &message["truncated"]), (&3.into(), &true.into()));
+    assert_eq!(message["stderr"], "reason\n");
+    let stdout = message["stdout"].as_str().unwrap();
+    assert!(stdout.ends_with("日志\nend\n"), "{:?}", stdout.lines().next_back());
+    // the object on S3 has no such limit
+    let objects = objects.lock().unwrap();
+    assert_eq!(objects.len(), 1);
+    assert!(objects[0].len() > 1400000 && objects[0].ends_with("end\nreason\n"), "{}", objects[0].len());
 }
 
 #[test]
