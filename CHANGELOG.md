@@ -64,6 +64,10 @@
   `apply plugin: '…'` and `alias(libs.plugins.spring.boot)` of the version catalog, not only `id '…'` for Groovy and `id("…")`
   for Kotlin. Plugins in comments are ignored
 - Gradle: add `start` for the `application` plugin, which runs `gradle run`
+- **Breaking**: the version of the Gradle toolchain, such as `JavaLanguageVersion.of(11)`, no longer changes `JAVA_HOME` and
+  `PATH`, unless there is no other JDK. It's the JDK to compile, and Gradle finds it by itself, but `tk build` used it to run
+  Gradle too, which failed because Gradle 9 requires JDK 17. Please use `.java-version` or `.sdkmanrc` for the JDK to run tasks
+- Gradle: support `JavaLanguageVersion.of("11")`, and ignore toolchains in comments
 - `tk -r just` without task names lists tasks of the given runner only, as `tk -r just --list`, instead of ignoring `-r` and
   loading all runners
 - **Breaking**: an unknown runner, such as `tk -r unknown --list`, is reported with all supported names, and the exit code is 1,

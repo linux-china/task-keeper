@@ -458,6 +458,10 @@ If the version is not found, and the default one in `PATH` doesn't match either,
 
 Task Keeper will try to find Java from `$HOME/.jbang/cache/jdks` or `$HOME/.sdkman/candidates/java/`.
 
+Without `.java-version` and `.sdkmanrc`, `<java.version>` in `pom.xml` is used. The toolchain in `build.gradle` or
+`build.gradle.kts` is the JDK to compile, not to run Gradle, so it's used only if neither `JAVA_HOME` nor `java` in `PATH`
+is available.
+
 `.sdkmanrc` support, and set HOME and PATH environment variables automatically. Please refer https://sdkman.io/usage#env
 for detail.
 
