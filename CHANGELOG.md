@@ -10,6 +10,8 @@
 - Fix passwords leaked in logs: passwords of URLs are printed as `***`, such as `postgres://user:***@host/db` of usql
 - Display the cause if a command can't be started, such as `No such file or directory` or `Permission denied`
 - usql: ask for `DSN_URL` if it's not set, instead of `no tasks found`. Empty `DSN_URL` is the same as unset
+- Fix SQL injection of usql: `\` in values of parameters is escaped for databases with backslash escapes, such as MySQL,
+  ClickHouse and Snowflake. `\' OR 1=1 -- ` ended the string before, and `C:\new` was saved with a line break
 - Gradle and Maven: use `gradle` or `mvn` in PATH if `gradlew` or `mvnw` is not executable, with a warning to run
   `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8

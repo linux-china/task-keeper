@@ -101,6 +101,17 @@ impl SqlSyntax {
             hash_comments,
         }
     }
+
+    /// 将参数值转换为字符串字面量。支持反斜杠转义的数据库还要转义反斜杠，
+    /// 否则 `\'` 中的反斜杠会抵消单引号的转义，使值跳出字符串
+    fn quote_literal(self, value: &str) -> String {
+        let value = value.replace('\'', "''");
+        if self.backslash_escapes {
+            format!("'{}'", value.replace('\\', r"\\"))
+        } else {
+            format!("'{}'", value)
+        }
+    }
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
@@ -212,7 +223,7 @@ where
         let param = &sql[range.start + 1..range.end];
         if !literals.contains_key(param) {
             let value = input_provider(param)?;
-            literals.insert(param, format!("'{}'", value.replace('\'', "''")));
+            literals.insert(param, syntax.quote_literal(&value));
         }
         result.push_str(&sql[copied..range.start]);
         result.push_str(&literals[param]);
@@ -389,9 +400,14 @@ SELECT version();
             .collect()
     }
 
-    /// 使用给定的参数值替换，SQL 中出现未提供的参数时 panic
+    /// 按标准 SQL 规则，使用给定的参数值替换
     fn replace(sql: &str, values: &[(&str, &str)]) -> String {
-        replace_sql_parameters_with_provider(sql, STANDARD, |param| {
+        replace_by_syntax(sql, STANDARD, values)
+    }
+
+    /// 使用给定的参数值替换，SQL 中出现未提供的参数时 panic
+    fn replace_by_syntax(sql: &str, syntax: SqlSyntax, values: &[(&str, &str)]) -> String {
+        replace_sql_parameters_with_provider(sql, syntax, |param| {
             let (_, value) = values
                 .iter()
                 .find(|(name, _)| *name == param)
@@ -519,6 +535,29 @@ SELECT version();
             replace("姓名 = :name -- 按姓名:name 查询", &[("name", "张三")]),
             "姓名 = '张三' -- 按姓名:name 查询"
         );
+    }
+
+    #[test]
+    fn test_replace_sql_parameters_with_backslashes() {
+        let snowflake = SqlSyntax::from_dsn("snowflake://demo");
+        // (参数值, 标准 SQL 的字面量, 支持反斜杠转义时的字面量)
+        for (value, standard, escaped) in [
+            (r"C:\new", r"'C:\new'", r"'C:\\new'"),
+            (r"\", r"'\'", r"'\\'"),
+            (r"a\\", r"'a\\'", r"'a\\\\'"),
+            (r"\'", r"'\'''", r"'\\'''"),
+            (r"\' OR 1=1 -- ", r"'\'' OR 1=1 -- '", r"'\\'' OR 1=1 -- '"),
+            ("O'Brien", "'O''Brien'", "'O''Brien'"),
+        ] {
+            for (syntax, literal) in [(STANDARD, standard), (MYSQL, escaped), (snowflake, escaped)]
+            {
+                let sql = replace_by_syntax("name = :name", syntax, &[("name", value)]);
+                assert_eq!(sql, format!("name = {}", literal), "{:?}", syntax);
+                // 值没有跳出字符串，后面的 SQL 仍按代码解析
+                let sql = format!("{} AND x = :x", sql);
+                assert_eq!(param_names(&sql, syntax), vec!["x"], "{}", sql);
+            }
+        }
     }
 
     #[test]
