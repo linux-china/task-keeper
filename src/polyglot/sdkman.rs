@@ -54,7 +54,7 @@ pub fn init_env() {
     }
 }
 
-pub fn diagnose() -> i32 {
+pub fn diagnose() -> usize {
     let sdkman_map = match read_sdkmanrc() {
         Ok(sdkman_map) => sdkman_map,
         Err(e) => {

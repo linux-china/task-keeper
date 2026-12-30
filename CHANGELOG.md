@@ -47,6 +47,13 @@
 - Grunt: display errors of `Gruntfile.js`, instead of a task named `(no`
 - `tk outdated` runs all package managers, instead of stopping at the first one with outdated dependencies, such as npm, whose
   exit code is 1 in this case. The exit code of `tk` is that of the first failure, and tasks after `outdated` are not executed
+- Commands to list tasks, such as `cargo xtask --help` and `rake -AT`, are executed at the same time, instead of one by one.
+  They are executed before any task, so please use `tk -r make hello` to skip those of other runners
+- **Breaking**: the exit code of `tk --doctor` is 1 if there is any problem, so it can be used in CI
+- `tk --doctor`: check Ant, uv, bld, xmake, and Poetry as package manager too, and count a missing command only once, such as
+  `npm` or `composer`. `pnpm`, `yarn` or `bun` is reported instead of `npm` if the project uses it
+- `tk --doctor`: accept JDK and Node.js in `PATH` or `JAVA_HOME` if the version matches, as for running tasks. Newer JDKs are
+  fine for `pom.xml` and `build.gradle`, and the message tells which file requires the version
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

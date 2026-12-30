@@ -67,7 +67,7 @@ fn test_bazel() {
         assert_executed(dir.path(), &["build"], "bazel executed: build //...");
         // the file is reported if the command is not available
         let dir = create_project(&[file], &[]);
-        for (args, exit_code) in [("build", 1), ("--doctor", 0)] {
+        for (args, exit_code) in [("build", 1), ("--doctor", 1)] {
             let (code, stdout) = run_tk(dir.path(), &[args]);
             assert_eq!(code, exit_code, "{stdout}");
             assert!(stdout.contains(&format!("command not available for {file}\n")), "{stdout}");
@@ -106,7 +106,7 @@ fn test_requirements_with_pip() {
         assert_executed(dir.path(), &["outdated"], "pip executed: list --no-python-version-warning --outdated");
     }
     let dir = create_project(&["requirements.txt"], &["uv"]);
-    for (args, exit_code) in [("install", 1), ("--doctor", 0)] {
+    for (args, exit_code) in [("install", 1), ("--doctor", 1)] {
         let (code, stdout) = run_tk(dir.path(), &[args]);
         assert_eq!(code, exit_code, "{stdout}");
         assert!(stdout.contains("command not available for requirements.txt. uv("), "{stdout}");

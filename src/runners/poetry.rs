@@ -25,7 +25,7 @@ pub fn install() -> Result<CommandOutput, Report<KeeperError>> {
     )
 }
 
-pub fn list_tasks() -> Result<Vec<Task>, KeeperError> {
+pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let mut tasks = vec![];
     if let Ok(pyproject) = PyProjectToml::get_default_project() {
         if pyproject.poetry_available() {

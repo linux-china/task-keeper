@@ -8,6 +8,8 @@ use crate::{managers, runners};
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
 use std::collections::{HashMap, HashSet};
+use std::panic::resume_unwind;
+use std::thread;
 
 /// Where a task is executed
 enum TaskTarget {
@@ -103,18 +105,19 @@ fn find_targets(
 ) -> Result<Vec<TaskTarget>, Report<KeeperError>> {
     let runners: Vec<TaskTarget> = RUNNERS
         .iter()
-        .filter(|runner| cli_runner.is_empty() || **runner == cli_runner)
+        .map(|runner| runner.name)
+        .filter(|runner| cli_runner.is_empty() || *runner == cli_runner)
         .filter(|runner| {
             all_tasks
-                .get(**runner)
+                .get(*runner)
                 .is_some_and(|tasks| contains_task(runner, tasks, task_name))
         })
-        .map(|runner| TaskTarget::Runner(runner))
+        .map(TaskTarget::Runner)
         .collect();
     if !runners.is_empty() {
         return Ok(runners);
     }
-    let manager_allowed = cli_runner.is_empty() || managers::MANAGERS.contains(&cli_runner);
+    let manager_allowed = cli_runner.is_empty() || managers::MANAGERS.iter().any(|manager| manager.name == cli_runner);
     if manager_allowed && managers::COMMANDS.contains(&task_name) {
         return Ok(managers::find_tasks(cli_runner, task_name)?
             .into_iter()
@@ -150,305 +153,36 @@ pub fn run_runner_task(
 ///
 /// Other runners are not loaded at all, because some of them execute a command to list tasks,
 /// such as `cargo xtask --help`. Nothing is loaded if `cli_runner` is a package manager only.
+/// The command may be slow, e.g. it compiles the project first, so all of them are executed at the same time.
 pub fn list_all_runner_tasks(
     cli_runner: &str,
     error_display: bool,
 ) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
-    let selected = |runner: &str| cli_runner.is_empty() || cli_runner == runner;
     let mut all_tasks = HashMap::new();
-    if selected("ant") && runners::ant::is_available() {
-        if runners::ant::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "ant", runners::ant::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] ant(https://ant.apache.org/) command not available for build.xml"
-                        .bold()
-                        .red()
-                );
+    thread::scope(|scope| {
+        let listings: Vec<_> = RUNNERS
+            .iter()
+            .filter(|runner| cli_runner.is_empty() || cli_runner == runner.name)
+            .filter(|runner| (runner.is_available)())
+            .map(|runner| match runner.describe_missing_tool() {
+                Some(problem) => (runner.name, Err(problem)),
+                None => (runner.name, Ok(scope.spawn(runner.list_tasks))),
+            })
+            .collect();
+        // errors are displayed in the order of runners, no matter which one is finished first
+        for (runner, listing) in listings {
+            match listing {
+                Ok(thread) => {
+                    let result = thread.join().unwrap_or_else(|panic| resume_unwind(panic));
+                    insert_runner_tasks(&mut all_tasks, runner, result, error_display);
+                }
+                Err(problem) if error_display => {
+                    println!("{}", format!("[tk] {}", problem).bold().red())
+                }
+                Err(_) => {}
             }
         }
-    }
-    if selected("fleet") && runners::fleet::is_available() {
-        insert_runner_tasks(&mut all_tasks, "fleet", runners::fleet::list_tasks(), error_display);
-    }
-    if selected("vscode") && runners::vstasks::is_available() {
-        insert_runner_tasks(&mut all_tasks, "vscode", runners::vstasks::list_tasks(), error_display);
-    }
-    if selected("zed") && runners::zed::is_available() {
-        insert_runner_tasks(&mut all_tasks, "zed", runners::zed::list_tasks(), error_display);
-    }
-    if selected("procfile") && runners::procfile::is_available() {
-        insert_runner_tasks(&mut all_tasks, "procfile", runners::procfile::list_tasks(), error_display);
-    }
-    if selected("markdown") && runners::markdown::is_available() {
-        insert_runner_tasks(&mut all_tasks, "markdown", runners::markdown::list_tasks(), error_display);
-    }
-    if selected("shell") && runners::taskshell::is_available() {
-        insert_runner_tasks(&mut all_tasks, "shell", runners::taskshell::list_tasks(), error_display);
-    }
-    if selected("just") && runners::justfile::is_available() {
-        if runners::justfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "just", runners::justfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] just(https://github.com/casey/just) command not available for justfile"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("npm") && runners::packagejson::is_available() {
-        if runners::packagejson::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "npm", runners::packagejson::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] npm(https://nodejs.org) command not available for package.json"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("deno") && runners::denojson::is_available() {
-        if runners::denojson::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "deno", runners::denojson::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] deno(https://deno.land) command not available for deno.json"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("make") && runners::makefile::is_available() {
-        if runners::makefile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "make", runners::makefile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] make(https://www.gnu.org/software/make) command not available for makefile".bold().red());
-            }
-        }
-    }
-    if selected("rake") && runners::rakefile::is_available() {
-        if runners::rakefile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "rake", runners::rakefile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] rake(https://ruby.github.io/rake/) command not available for rakefile"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("jake") && runners::jakefile::is_available() {
-        if runners::jakefile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "jake", runners::jakefile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] jake(https://jakejs.com) command not available for jakefile.js"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("gulp") && runners::gulpfile::is_available() {
-        if runners::gulpfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "gulp", runners::gulpfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] gulp(https://gulpjs.com/) command not available for gulpfile.js"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("grunt") && runners::gruntfile::is_available() {
-        if runners::gruntfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "grunt", runners::gruntfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] grunt(https://gruntjs.com/) command not available for Gruntfile.js"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("task") && runners::taskfileyml::is_available() {
-        if runners::taskfileyml::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "task", runners::taskfileyml::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] task(https://taskfile.dev) command not available for Taskfile.yml"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("cargo-make") && runners::makefiletoml::is_available() {
-        if runners::makefiletoml::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "cargo-make", runners::makefiletoml::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] cargo-make(https://github.com/sagiegurari/cargo-make) command not available for Makefile.toml".bold().red());
-            }
-        }
-    }
-    if selected("bun-shell") && runners::bun_shell::is_available() {
-        if runners::bun_shell::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "bun-shell", runners::bun_shell::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] bun(https://bun.sh/docs/runtime/shell) command not available for Taskfile.ts".bold().red());
-            }
-        }
-    }
-    if selected("invoke") && runners::taskspy::is_available() {
-        if runners::taskspy::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "invoke", runners::taskspy::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] invoke(https://www.pyinvoke.org) command not available for tasks.py"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("composer") && runners::composer::is_available() {
-        if runners::composer::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "composer", runners::composer::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] composer(https://getcomposer.org/) command not available for composer.json".bold().red());
-            }
-        }
-    }
-    if selected("jbang") && runners::jbang::is_available() {
-        if runners::jbang::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "jbang", runners::jbang::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] jbang(https://www.jbang.dev/) command not available for jbang-catalog.json".bold().red());
-            }
-        }
-    }
-    if selected("poetry") && runners::poetry::is_available() {
-        if runners::poetry::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "poetry", runners::poetry::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] poetry(https://python-poetry.org/) command not available for pyproject.toml".bold().red());
-            }
-        }
-    }
-    if selected("poe") && runners::poe::is_available() {
-        if runners::poe::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "poe", runners::poe::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] poe(https://github.com/nat-n/poethepoet) command not available for pyproject.toml".bold().red());
-            }
-        }
-    }
-    if selected("argc") && runners::argcfile::is_available() {
-        if runners::argcfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "argc", runners::argcfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] argc(https://github.com/sigoden/argc) command not available for Argcfile.sh".bold().red());
-            }
-        }
-    }
-    if selected("amber") && runners::amberfile::is_available() {
-        if runners::amberfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "amber", runners::amberfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!("{}", "[tk] Amber(https://amber-lang.com/) command not available for Amberfile".bold().red());
-            }
-        }
-    }
-    if selected("uvs") && runners::uv_scripts::is_available() {
-        if runners::uv_scripts::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "uvs", runners::uv_scripts::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] uv(https://github.com/astral-sh/uv) command not available for pyproject.toml"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("nur") && runners::nurfile::is_available() {
-        if runners::nurfile::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "nur", runners::nurfile::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] nur(https://github.com/ddanier/nur) command not available for nurfile"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("usql") && runners::usql::is_available() {
-        if runners::usql::is_command_available() {
-            insert_runner_tasks(&mut all_tasks, "usql", runners::usql::list_tasks(), error_display);
-        } else {
-            if error_display {
-                println!(
-                    "{}",
-                    "[tk] usql(https://github.com/xo/usql/) command not available for queries.sql"
-                        .bold()
-                        .red()
-                );
-            }
-        }
-    }
-    if selected("xtask") && runners::xtask::is_available() {
-        insert_runner_tasks(&mut all_tasks, "xtask", runners::xtask::list_tasks(), error_display);
-    }
-    if selected("xtask-go") && runners::xtask_go::is_available() {
-        insert_runner_tasks(&mut all_tasks, "xtask-go", runners::xtask_go::list_tasks(), error_display);
-    }
-    /*all_tasks.iter().for_each(|(runner, tasks)| {
-        println!("{}", format!("[tk] {} tasks:", runner).bold().green());
-        tasks.iter().for_each(|task| {
-            println!("{}", format!("[tk]   {}", &task.name).bold().yellow());
-        });
-    });*/
+    });
     Ok(all_tasks)
 }
 

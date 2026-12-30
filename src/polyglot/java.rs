@@ -2,7 +2,9 @@ use std::env;
 use std::path::PathBuf;
 use crate::polyglot::PATH_SEPARATOR;
 use crate::polyglot::sdkman::read_sdkmanrc;
-use crate::polyglot::sdk::{find_installed, get_command_version, read_version_file, warn_not_found};
+use crate::polyglot::sdk::{
+    describe_not_found, find_installed, find_mismatch, get_command_version, read_version_file, warn_not_found,
+};
 
 pub fn is_available() -> bool {
     let current_dir = env::current_dir().unwrap();
@@ -13,32 +15,36 @@ pub fn is_available() -> bool {
         || current_dir.join("build.gradle").exists()
 }
 
+/// JDK version in `.java-version`
+fn read_java_version_file() -> Option<String> {
+    let version = read_version_file(".java-version")?;
+    // `1.8` is Java 8, and used by jenv
+    Some(version.strip_prefix("1.").unwrap_or(&version).to_string())
+}
+
 /// JDK version in `.java-version` or `.sdkmanrc`
 fn get_required_version() -> Option<String> {
-    if let Some(version) = read_version_file(".java-version") {
-        // `1.8` is Java 8, and used by jenv
-        return Some(version.strip_prefix("1.").unwrap_or(&version).to_string());
-    } else if let Ok(map) = read_sdkmanrc() {
+    read_java_version_file().or_else(|| {
         // an invalid file is reported by sdkman
-        return map
-            .get("java")
-            .filter(|version| !version.is_empty())
-            .map(|version| version.to_string());
-    }
-    None
+        read_sdkmanrc().ok()?.remove("java").filter(|version| !version.is_empty())
+    })
+}
+
+/// Java version of `pom.xml` or `build.gradle`, and the name of the file. Only the first existing file is used.
+fn get_build_version() -> Option<(&'static str, String)> {
+    let extractors: [(&'static str, fn(&str) -> Option<String>); 3] = [
+        ("pom.xml", extract_java_version_from_pom),
+        ("build.gradle.kts", extract_java_version_from_gradle),
+        ("build.gradle", extract_java_version_from_gradle),
+    ];
+    let (file, version) = extractors
+        .into_iter()
+        .find_map(|(file, extract)| Some((file, extract(&std::fs::read_to_string(file).ok()?))))?;
+    Some((file, version?))
 }
 
 pub fn get_default_version() -> Option<String> {
-    if let Some(version) = get_required_version() {
-        return Some(version);
-    } else if let Ok(xml) = std::fs::read_to_string("pom.xml") {
-        return extract_java_version_from_pom(&xml);
-    } else if let Ok(code) = std::fs::read_to_string("build.gradle.kts") {
-        return extract_java_version_from_gradle(&code);
-    } else if let Ok(code) = std::fs::read_to_string("build.gradle") {
-        return extract_java_version_from_gradle(&code);
-    }
-    None
+    get_required_version().or_else(|| get_build_version().map(|(_, version)| version))
 }
 
 fn extract_java_version_from_pom(xml: &str) -> Option<String> {
@@ -93,6 +99,35 @@ pub fn init_env() {
     }
 }
 
+/// Tell why the JDK is not suitable for the project. `java` of `.sdkmanrc` is checked by sdkman.
+pub fn find_problem() -> Option<String> {
+    let java_version = get_default_version()?;
+    if find_sdk_home().is_some() {
+        return None;
+    }
+    if read_java_version_file().is_some() {
+        return find_mismatch("JDK", &java_version, get_system_version())
+            .map(|problem| format!("{} (required by .java-version)", problem));
+    }
+    if get_required_version().is_some() {
+        return None;
+    }
+    let (file, required) = get_build_version()?;
+    find_older_jdk(&required, get_system_version()).map(|problem| format!("{} (required by {})", problem, file))
+}
+
+/// The version of `pom.xml` and `build.gradle` is the lowest one: newer JDKs can compile for it.
+fn find_older_jdk(required: &str, system_version: Option<String>) -> Option<String> {
+    let major = |version: &str| -> Option<u32> {
+        // early access versions are `27-ea`
+        version.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    };
+    if system_version.as_deref().and_then(major) >= Some(major(required)?) {
+        return None;
+    }
+    Some(describe_not_found("JDK", &format!("{} or later", required), system_version))
+}
+
 /// Version of the JDK used by Maven and Gradle: `JAVA_HOME` first, then `java` in PATH
 fn get_system_version() -> Option<String> {
     let java = match env::var("JAVA_HOME") {
@@ -133,6 +168,19 @@ mod tests {
         init_env();
         println!("JAVA_HOME: {}", env::var("JAVA_HOME").unwrap());
         println!("PATH: {}", env::var("PATH").unwrap());
+    }
+
+    #[test]
+    fn test_find_older_jdk() {
+        let find = |required: &str, system_version: Option<&str>| {
+            find_older_jdk(required, system_version.map(str::to_owned))
+        };
+        for (required, system_version) in [("21", "21.0.8"), ("21", "25.0.5.1"), ("8", "8.0_392"), ("27", "27-ea"), ("9", "21")] {
+            assert_eq!(find(required, Some(system_version)), None, "{required} {system_version}");
+        }
+        assert_eq!(find("21", Some("17.0.9")).unwrap(), "JDK 21 or later not found, using 17.0.9 instead");
+        assert_eq!(find("21", Some("8.0_392")).unwrap(), "JDK 21 or later not found, using 8.0_392 instead");
+        assert_eq!(find("21", None).unwrap(), "JDK 21 or later not found");
     }
 
     #[test]

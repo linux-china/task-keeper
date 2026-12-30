@@ -1,5 +1,6 @@
 pub mod notification;
 pub mod pyproject;
+pub mod tool;
 pub mod version;
 
 use crate::errors::KeeperError;

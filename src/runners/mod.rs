@@ -31,41 +31,108 @@ pub mod usql;
 pub mod amberfile;
 
 use crate::command_utils::CommandOutput;
+use crate::common::tool::Tool;
 use crate::errors::KeeperError;
+use crate::models::Task;
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
 
-pub const RUNNERS: &'static [&'static str] = &[
-    "ant",
-    "rake",
-    "jake",
-    "gulp",
-    "grunt",
-    "invoke",
-    "task",
-    "cargo-make",
-    "just",
-    "make",
-    "procfile",
-    "npm",
-    "deno",
-    "composer",
-    "jbang",
-    "shell",
-    "fleet",
-    "vscode",
-    "zed",
-    "markdown",
-    "poe",
-    "poetry",
-    "bun-shell",
-    "argc",
-    "amber",
-    "xtask",
-    "xtask-go",
-    "nur",
-    "uvs",
-    "usql"
+/// Task runner, which is used to list and run tasks, and by `tk --doctor`
+pub struct Runner {
+    pub name: &'static str,
+    /// Check whether the task file exists in the current directory
+    pub is_available: fn() -> bool,
+    /// Command required by all tasks. Tasks of runners without it have their own commands, or those of a package
+    /// manager, such as `cargo` for xtask.
+    pub tool: Option<Tool>,
+    pub list_tasks: fn() -> Result<Vec<Task>, Report<KeeperError>>,
+}
+
+impl Runner {
+    const fn new(
+        name: &'static str,
+        is_available: fn() -> bool,
+        list_tasks: fn() -> Result<Vec<Task>, Report<KeeperError>>,
+    ) -> Self {
+        Runner { name, is_available, tool: None, list_tasks }
+    }
+
+    const fn requires(mut self, tool: Tool) -> Self {
+        self.tool = Some(tool);
+        self
+    }
+
+    /// Message if the task file exists, but the command required by it is not available
+    pub fn describe_missing_tool(&self) -> Option<String> {
+        self.tool
+            .filter(|tool| !(tool.is_available)())
+            .map(|tool| tool.describe_missing(get_runner_file_name(self.name)))
+    }
+}
+
+/// All task runners. Tasks are listed and executed in this order.
+pub const RUNNERS: &'static [Runner] = &[
+    Runner::new("ant", ant::is_available, ant::list_tasks)
+        .requires(Tool::new("ant", "https://ant.apache.org/", ant::is_command_available)),
+    Runner::new("rake", rakefile::is_available, rakefile::list_tasks)
+        .requires(Tool::new("rake", "https://ruby.github.io/rake/", rakefile::is_command_available)),
+    Runner::new("jake", jakefile::is_available, jakefile::list_tasks)
+        .requires(Tool::new("jake", "https://jakejs.com/", jakefile::is_command_available)),
+    Runner::new("gulp", gulpfile::is_available, gulpfile::list_tasks)
+        .requires(Tool::new("gulp", "https://gulpjs.com/", gulpfile::is_command_available)),
+    Runner::new("grunt", gruntfile::is_available, gruntfile::list_tasks)
+        .requires(Tool::new("grunt", "https://gruntjs.com/", gruntfile::is_command_available)),
+    Runner::new("invoke", taskspy::is_available, taskspy::list_tasks)
+        .requires(
+            Tool::new("invoke", "https://www.pyinvoke.org", taskspy::is_command_available)
+                .with_hint(", please use `uv tool install --python 3.11 invoke` to install"),
+        ),
+    Runner::new("task", taskfileyml::is_available, taskfileyml::list_tasks)
+        .requires(Tool::new("task", "https://taskfile.dev", taskfileyml::is_command_available)),
+    Runner::new("cargo-make", makefiletoml::is_available, makefiletoml::list_tasks)
+        .requires(Tool::new("cargo-make", "https://github.com/sagiegurari/cargo-make", makefiletoml::is_command_available)),
+    Runner::new("just", justfile::is_available, justfile::list_tasks)
+        .requires(Tool::new("just", "https://github.com/casey/just", justfile::is_command_available)),
+    Runner::new("make", makefile::is_available, makefile::list_tasks)
+        .requires(Tool::new("make", "https://www.gnu.org/software/make", makefile::is_command_available)),
+    Runner::new("procfile", procfile::is_available, procfile::list_tasks),
+    Runner::new("npm", packagejson::is_available, packagejson::list_tasks)
+        .requires(Tool::new("npm", "https://nodejs.org", packagejson::is_command_available)),
+    Runner::new("deno", denojson::is_available, denojson::list_tasks)
+        .requires(Tool::new("deno", "https://deno.land", denojson::is_command_available)),
+    Runner::new("composer", composer::is_available, composer::list_tasks)
+        .requires(Tool::new("composer", "https://getcomposer.org/", composer::is_command_available)),
+    Runner::new("jbang", jbang::is_available, jbang::list_tasks)
+        .requires(Tool::new("jbang", "https://www.jbang.dev/", jbang::is_command_available)),
+    Runner::new("shell", taskshell::is_available, taskshell::list_tasks),
+    Runner::new("fleet", fleet::is_available, fleet::list_tasks),
+    Runner::new("vscode", vstasks::is_available, vstasks::list_tasks),
+    Runner::new("zed", zed::is_available, zed::list_tasks),
+    Runner::new("markdown", markdown::is_available, markdown::list_tasks),
+    Runner::new("poe", poe::is_available, poe::list_tasks)
+        .requires(
+            Tool::new("poe", "https://github.com/nat-n/poethepoet", poe::is_command_available)
+                .with_hint(", please use `uv tool install --python 3.11 poethepoet` to install"),
+        ),
+    Runner::new("poetry", poetry::is_available, poetry::list_tasks)
+        .requires(
+            Tool::new("poetry", "https://python-poetry.org/", poetry::is_command_available)
+                .with_hint(", please use `uv tool install --python 3.11 poetry` to install"),
+        ),
+    Runner::new("bun-shell", bun_shell::is_available, bun_shell::list_tasks)
+        .requires(Tool::new("bun", "https://bun.sh/docs/runtime/shell", bun_shell::is_command_available)),
+    Runner::new("argc", argcfile::is_available, argcfile::list_tasks)
+        .requires(Tool::new("argc", "https://github.com/sigoden/argc", argcfile::is_command_available)),
+    Runner::new("amber", amberfile::is_available, amberfile::list_tasks)
+        .requires(Tool::new("amber", "https://amber-lang.com/", amberfile::is_command_available)),
+    Runner::new("xtask", xtask::is_available, xtask::list_tasks),
+    Runner::new("xtask-go", xtask_go::is_available, xtask_go::list_tasks),
+    Runner::new("nur", nurfile::is_available, nurfile::list_tasks)
+        .requires(Tool::new("nur", "https://github.com/ddanier/nur", nurfile::is_command_available)),
+    Runner::new("uvs", uv_scripts::is_available, uv_scripts::list_tasks)
+        .requires(Tool::new("uv", "https://github.com/astral-sh/uv", uv_scripts::is_command_available)),
+    Runner::new("usql", usql::is_available, usql::list_tasks)
+        .requires(Tool::new("usql", "https://github.com/xo/usql/", usql::is_command_available)),
 ];
 
 pub fn run_task(

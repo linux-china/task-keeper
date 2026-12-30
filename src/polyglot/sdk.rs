@@ -103,21 +103,24 @@ fn parse_command_version(text: &str, prefix: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Warn that the required version is not found, and tasks run with the default version.
-/// No warning if the default version matches: it could be installed by other tools, such as Homebrew, mise or asdf.
+/// Tell that the required version is not found, and tasks run with the default version.
+/// `None` if the default version matches: it could be installed by other tools, such as Homebrew, mise or asdf.
+pub fn find_mismatch(language: &str, required: &str, default_version: Option<String>) -> Option<String> {
+    match default_version {
+        Some(version) if matches_version(required, &version) => None,
+        default_version => Some(describe_not_found(language, required, default_version)),
+    }
+}
+
+pub fn describe_not_found(language: &str, required: &str, default_version: Option<String>) -> String {
+    let default_version = default_version.map_or(String::new(), |version| format!(", using {} instead", version));
+    format!("{} {} not found{}", language, required, default_version)
+}
+
 pub fn warn_not_found(language: &str, required: &str, default_version: Option<String>) {
-    let default_version = match default_version {
-        Some(version) if matches_version(required, &version) => return,
-        Some(version) => format!(", using {} instead", version),
-        None => String::new(),
-    };
-    eprintln!(
-        "{} {} {} not found{}",
-        "[tk] Warning:".bold().yellow(),
-        language,
-        required,
-        default_version
-    );
+    if let Some(problem) = find_mismatch(language, required, default_version) {
+        eprintln!("{} {}", "[tk] Warning:".bold().yellow(), problem);
+    }
 }
 
 #[cfg(test)]

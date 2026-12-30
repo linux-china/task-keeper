@@ -28,7 +28,7 @@ pub fn build_app() -> Command {
             Arg::new("doctor")
                 .long("doctor")
                 .action(ArgAction::SetTrue)
-                .help("Check your system for potential problems to run tasks")
+                .help("Check your system for potential problems to run tasks, and exit with 1 if there is any")
                 .required(false),
         )
         .arg(

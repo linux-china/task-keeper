@@ -17,6 +17,7 @@ use std::path::Path;
 mod app;
 mod command_utils;
 mod common;
+mod doctor;
 mod dotenv;
 mod errors;
 mod keeper;
@@ -51,8 +52,8 @@ fn main() {
         let mut task_names: BTreeSet<String> = BTreeSet::new();
         let all_tasks = list_all_runner_tasks(task_runner.map_or("", String::as_str), false);
         if let Ok(tasks_hashmap) = all_tasks {
-            RUNNERS.iter().for_each(|runner| {
-                if let Some(tasks) = tasks_hashmap.get(*runner) {
+            RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
+                if let Some(tasks) = tasks_hashmap.get(runner) {
                     tasks.iter().for_each(|task| {
                         task_names.insert(task.name.clone());
                     });
@@ -68,7 +69,9 @@ fn main() {
     // check your system for potential problems to run tasks
     if matches.get_flag("doctor") {
         reset_path_env();
-        diagnose();
+        if doctor::diagnose() > 0 {
+            std::process::exit(1);
+        }
         return;
     }
     // migrate tasks
@@ -284,9 +287,9 @@ fn list_tasks(task_runner: Option<&String>) {
         if !tasks_hashmap.is_empty() {
             task_found = true;
             println!("{}", "Available task runners:".bold().green());
-            RUNNERS.iter().for_each(|runner| {
-                if task_runner.is_none() || task_runner.unwrap() == *runner {
-                    if let Some(tasks) = tasks_hashmap.get(*runner) {
+            RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
+                if task_runner.is_none() || task_runner.unwrap() == runner {
+                    if let Some(tasks) = tasks_hashmap.get(runner) {
                         if !tasks.is_empty() {
                             println!(
                                 "{}",
@@ -388,9 +391,9 @@ fn list_tasks_json(task_runner: Option<&String>) {
     let mut runners_json: Vec<serde_json::Value> = vec![];
     // errors are not displayed, otherwise stdout would not be valid JSON
     if let Ok(tasks_hashmap) = list_all_runner_tasks(task_runner.map_or("", String::as_str), false) {
-        RUNNERS.iter().for_each(|runner| {
-            if task_runner.is_none() || task_runner.unwrap() == *runner {
-                if let Some(tasks) = tasks_hashmap.get(*runner) {
+        RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
+            if task_runner.is_none() || task_runner.unwrap() == runner {
+                if let Some(tasks) = tasks_hashmap.get(runner) {
                     if !tasks.is_empty() {
                         let tasks_json: Vec<serde_json::Value> = tasks
                             .iter()
@@ -448,472 +451,6 @@ fn list_tasks_json(task_runner: Option<&String>) {
         "managers": managers_json,
     });
     println!("{}", serde_json::to_string_pretty(&output).unwrap());
-}
-
-fn diagnose() {
-    let mut problems_count = 0;
-    if runners::justfile::is_available() {
-        if !runners::justfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} just(https://github.com/casey/just) command not available for justfile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::packagejson::is_available() {
-        if !runners::packagejson::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} npm(https://nodejs.org) command not available for package.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::denojson::is_available() {
-        if !runners::denojson::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} deno(https://deno.land) command not available for deno.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::makefile::is_available() {
-        if !runners::makefile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} make(https://www.gnu.org/software/make) command not available for makefile",
-                "Warning:".bold().yellow()
-            );
-        }
-        if which::which("mmake").is_err() {
-            println!(
-                "{} mmake(https://github.com/tj/mmake) is more powerful to run Makefile",
-                "Suggestion:".bold().yellow()
-            );
-        }
-    }
-    if runners::rakefile::is_available() {
-        if !runners::rakefile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} rake(https://ruby.github.io/rake/) command not available for rakefile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::jakefile::is_available() {
-        if !runners::jakefile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} jake(https://jakejs.com/) command not available for jakefile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::gulpfile::is_available() {
-        if !runners::gulpfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} gulp(https://gulpjs.com/) command not available for gulpfile.js",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::gruntfile::is_available() {
-        if !runners::gruntfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} grunt(https://gruntjs.com/) command not available for Gruntfile.js",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::taskfileyml::is_available() {
-        if !runners::taskfileyml::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} task(https://taskfile.dev) command not available for Taskfile.yml",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::usql::is_available() {
-        if !runners::usql::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} usql(https://github.com/xo/usql/) command not available for queries.sql",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::makefiletoml::is_available() {
-        if !runners::makefiletoml::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} cargo-make(https://github.com/sagiegurari/cargo-make) command not available for Makefile.toml",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::bun_shell::is_available() {
-        if !runners::bun_shell::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} bun(https://bun.sh/docs/runtime/shell) command not available for Taskfile.ts",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::taskspy::is_available() {
-        if !runners::taskspy::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} invoke(https://www.pyinvoke.org) command not available for tasks.py, please use `uv tool install --python 3.11 invoke` to install. ",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::composer::is_available() {
-        if !runners::composer::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} composer(https://getcomposer.org/) command not available for composer.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::jbang::is_available() {
-        if !runners::jbang::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} jbang(https://www.jbang.dev/) command not available for jbang-catalog.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::poetry::is_available() {
-        if !runners::poetry::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} poetry(https://python-poetry.org/) command not available for pyproject.toml, please use `uv tool install --python 3.11 poetry` to install.",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::poe::is_available() {
-        if !runners::poe::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} poe(https://github.com/nat-n/poethepoet) command not available for pyproject.toml, please use `uv tool install --python 3.11 poethepoet` to install.",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    // the reason is already printed by the detection of Poetry above
-    if common::parse_pyproject_toml().is_err() {
-        problems_count += 1;
-    }
-    if runners::argcfile::is_available() {
-        if !runners::argcfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} argc(https://github.com/sigoden/argc) command not available for Argcfile.sh",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::amberfile::is_available() {
-        if !runners::amberfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} amber(https://amber-lang.com/) command not available for Amberfile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if runners::nurfile::is_available() {
-        if !runners::nurfile::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} nur(https://github.com/ddanier/nur) command not available for nurfile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    // ==========package managers============
-    if managers::maven::is_available() {
-        if !managers::maven::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} maven(https://maven.apache.org/) command not available for pom.xml",
-                "Warning:".bold().yellow()
-            );
-        }
-        if let Some(problem) = managers::get_wrapper_problem("mvnw") {
-            problems_count += 1;
-            println!("{} {}", "Warning:".bold().yellow(), problem);
-        }
-    }
-    if managers::gradle::is_available() {
-        if let Some(problem) = managers::get_wrapper_problem("gradlew") {
-            problems_count += 1;
-            println!("{} {}", "Warning:".bold().yellow(), problem);
-        }
-        if !managers::gradle::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} Gradle(https://gradle.org/) command not available",
-                "Warning:".bold().yellow(),
-            );
-        } else {
-            //global plugins for gradle $HOME/.gradle/init.d/plugins.gradle
-            if !dirs::home_dir()
-                .unwrap()
-                .join(".gradle")
-                .join("init.d")
-                .join("plugins.gradle")
-                .exists()
-            {
-                println!(
-                    "{} global {} not available for {} task, please check https://github.com/linux-china/task-keeper#gradle",
-                    "Suggestion:".bold().yellow(),
-                    "plugins.gradle".bold().blue(),
-                    "dependencyUpdates".bold().blue()
-                );
-            }
-        }
-    }
-    if managers::kotlin_toolchain::is_available() {
-        if !managers::kotlin_toolchain::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} Kotlin Toolchain(https://kotlin-toolchain.org/) command not available",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::sbt::is_available() {
-        if !managers::sbt::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} sbt(https://www.scala-sbt.org/) command not available for build.sbt",
-                "Warning:".bold().yellow()
-            );
-        } else {
-            //global plugins for sbt $HOME/.sbt/1.0/plugins/plugins.sbt
-            if !dirs::home_dir()
-                .unwrap()
-                .join(".sbt")
-                .join("1.0")
-                .join("plugins")
-                .join("plugins.sbt")
-                .exists()
-            {
-                println!(
-                    "{} global {} not available for {} task, please check https://github.com/linux-china/task-keeper#sbt",
-                    "Suggestion:".bold().yellow(),
-                    "plugins.sbt".bold().blue(),
-                    "dependencyUpdates".bold().blue()
-                );
-            }
-        }
-    }
-    if managers::lein::is_available() {
-        if !managers::lein::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} lein(https://leiningen.org/) command not available for project.clj",
-                "Warning:".bold().yellow()
-            );
-        } else {
-            //global plugins for lein $HOME/.lein/profiles.clj
-            if !dirs::home_dir()
-                .unwrap()
-                .join(".lein")
-                .join("profiles.clj")
-                .exists()
-            {
-                println!(
-                    "{} global {} not available for {} task, please check https://github.com/linux-china/task-keeper#lein",
-                    "Suggestion:".bold().yellow(),
-                    "profiles.clj".bold().blue(),
-                    "outdated".bold().blue()
-                );
-            }
-        }
-    }
-    if managers::npm::is_available() {
-        if !managers::npm::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} npm(https://nodejs.org/) command not available for package.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::cargo::is_available() {
-        if !managers::cargo::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} cargo(https://doc.rust-lang.org/cargo/) command not available for Cargo.toml",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::composer::is_available() {
-        if !managers::composer::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} composer(https://getcomposer.org/) command not available for composer.json",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::bundler::is_available() {
-        if !managers::bundler::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} bundle(https://bundler.io/) command not available for Gemfile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::golang::is_available() {
-        if !managers::golang::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} go(https://go.dev/) command not available for go.mod",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::cmakeconan::is_available() {
-        if !managers::cmakeconan::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} cmake and conan(https://github.com/conan-io/cmake-conan/) command not available for CMakeLists.txt and conanfile.txt",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::meson::is_available() {
-        if !managers::meson::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} meson(https://mesonbuild.com) command not available for meson.build",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::swift::is_available() {
-        if !managers::swift::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} swift(https://www.swift.org/) command not available for Package.swift",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::bazel::is_available() {
-        if !managers::bazel::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} bazel(https://bazel.build/) command not available for {}",
-                "Warning:".bold().yellow(),
-                managers::bazel::get_build_file()
-            );
-        }
-    }
-    if managers::pipenv::is_available() {
-        if !managers::pipenv::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} pipenv(https://pipenv.pypa.io/en/latest/) command not available for Pipfile",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::requirements::is_available() {
-        if !managers::requirements::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} pip(https://pypi.org/project/pip/) command not available for requirements.txt. uv(https://github.com/astral-sh/uv) is used instead if it's installed and .venv exists",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::rebar3::is_available() {
-        if !managers::rebar3::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} rebar3(https://rebar3.readme.io/) command not available for rebar.config",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::mix::is_available() {
-        if !managers::mix::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} mix(https://hexdocs.pm/mix/1.13/Mix.html) command not available for mix.exs",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::dart::is_available() {
-        if !managers::dart::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} dart(https://dart.dev/guides/packages) command not available for pubspec.yaml",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if managers::zig::is_available() {
-        if !managers::zig::is_command_available() {
-            problems_count += 1;
-            println!(
-                "{} zig(https://ziglang.org/) command not available for build.zig",
-                "Warning:".bold().yellow()
-            );
-        }
-    }
-    if polyglot::java::get_default_version().is_some() {
-        if polyglot::java::find_sdk_home().is_none() {
-            problems_count += 1;
-            println!(
-                "{} .java-version found, but the JDK not installed!",
-                "Warning:".bold().yellow(),
-            );
-        }
-    }
-    if let Some(node_version) = polyglot::node::get_default_version() {
-        if polyglot::node::find_sdk_home().is_none() {
-            problems_count += 1;
-            println!(
-                "{} .node-version found, but the Node.js({}) not installed!",
-                "Warning:".bold().yellow(),
-                node_version
-            );
-        }
-    }
-    if polyglot::sdkman::is_available() {
-        problems_count += polyglot::sdkman::diagnose();
-    }
-    if problems_count > 0 {
-        println!(
-            "{} {} problems found!",
-            "Warning:".bold().yellow(),
-            problems_count
-        );
-    } else {
-        println!(
-            "{} no problems found, and you are a nice developer :)",
-            "Success:".bold().green()
-        );
-    }
 }
 
 /// Keep the first line of description and at most 60 characters (not bytes, to be safe for UTF-8)

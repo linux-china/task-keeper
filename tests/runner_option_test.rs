@@ -110,3 +110,42 @@ fn test_all_runners_are_loaded_by_default() {
     assert_eq!(commands, expected);
     assert!(String::from_utf8_lossy(&output.stdout).contains("ant("), "{output:?}");
 }
+
+/// Each command waits until all of them are started, so it fails if they are executed one by one.
+#[test]
+fn test_commands_are_executed_at_the_same_time() {
+    let dir = create_project();
+    let root = dir.path();
+    for (_, _, command, output) in RUNNERS {
+        let script = if *command == "task.sh" { root.join(command) } else { root.join("fake-bin").join(command) };
+        let content = format!(
+            "#!/bin/sh\ntouch started.{command}\ni=0\n\
+             while [ $(ls started.* | wc -l) -lt {} ]; do\n\
+             i=$((i+1)); [ $i -gt 100 ] && echo 'commands: timeout' >&2 && exit 1; sleep 0.05\ndone\n\
+             cat <<'END'\n{output}\nEND\n",
+            RUNNERS.len()
+        );
+        std::fs::write(&script, content).unwrap();
+    }
+    let (output, _) = run_tk(root, &["--list"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("timeout"), "{stdout}");
+    for (runner, _, _, _) in RUNNERS {
+        assert!(stdout.contains(&format!("  {runner}: ")), "{runner}: {stdout}");
+    }
+}
+
+/// Errors are displayed in the order of runners, even if the first command is the slowest one.
+#[test]
+fn test_errors_are_displayed_in_order() {
+    let dir = create_project();
+    for (command, delay) in [("rake", "0.3"), ("jake", "0.1"), ("just", "0")] {
+        let script = format!("#!/bin/sh\nsleep {delay}\necho '{command} failed' >&2\nexit 1\n");
+        std::fs::write(dir.path().join("fake-bin").join(command), script).unwrap();
+    }
+    let (output, _) = run_tk(dir.path(), &["--list"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let positions = ["ant(", "rake failed", "jake failed", "just failed", "Available task runners"]
+        .map(|text| stdout.find(text).unwrap_or_else(|| panic!("{text}: {stdout}")));
+    assert!(positions.is_sorted(), "{stdout}");
+}

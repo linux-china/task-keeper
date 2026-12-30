@@ -15,7 +15,8 @@ such as `Apache Maven`, `Gradle`, `Cargo` and `npm` etc.
 * Invoke task: `tk task_name`
 * Invoke task from a runner: `tk --runner=npm start`
 * .env and [dotenvx](https://dotenvx.com/) support by default: `tk --no-dotenv` to disable
-* `--doctor` support: check your system for potential problems to run tasks
+* `--doctor` support: check your system for potential problems to run tasks. The exit code is 1 if there is any problem, so it
+  can be used in CI. Suggestions are not problems
 * Execute command line: `tk -- node hello.js` with a correct language version and PATH
 * Notification: save task output to OSS or send notification to NATS server
 
@@ -33,6 +34,10 @@ After installation, execute `tk --help` for usage. Some commands as following:
 * list tasks: `tk --list`
 * list tasks as JSON for IDE plugins or scripts: `tk --list --json`
 * execute task: `tk task_name`
+
+`tk task_name` lists tasks of all task runners first, because the task is executed by each runner that has it. Some runners
+execute a command for it, such as `cargo xtask --help` or `rake -AT`. These commands are executed at the same time, so the
+slowest one decides how long it takes. Please use `tk -r make task_name` to skip other runners.
 
 Pick and run a task with [fzf](https://github.com/junegunn/fzf) and [jq](https://jqlang.org/):
 
@@ -514,9 +519,8 @@ output. Please set another `TK_TASK_ID` for the inner `tk` if you want it.
 # How to add a new task runner?
 
 * Create a new Ruts file in `src/runners` directory, such as `myrunner.rs`
-* Add metadata for the runner in `src/runners/mod.rs`
-* Add runner's tasks in `src/keeper.rs`
-* Add runner's diagnose in `src/main.rs`
+* Add the runner to `RUNNERS` in `src/runners/mod.rs`, which is used to list and run tasks, and by `tk --doctor`
+* Add the runner to `run_task`, `get_runner_file_name` and `get_runner_web_url` in the same file
 
 # References
 

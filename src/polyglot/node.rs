@@ -1,6 +1,6 @@
 use crate::polyglot::PATH_SEPARATOR;
 use crate::polyglot::sdk::{
-    find_installed, get_command_version, read_version_file, strip_v, warn_not_found,
+    find_installed, find_mismatch, get_command_version, read_version_file, strip_v, warn_not_found,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -83,9 +83,23 @@ pub fn init_env() {
     if let Some(node_home) = find_sdk_home() {
         reset_node_home(&node_home);
     } else if let Some(node_version) = get_default_version() {
-        let default_version = get_command_version("node", "--version", "v");
-        warn_not_found("Node.js", &node_version, default_version);
+        warn_not_found("Node.js", &node_version, get_system_version());
     }
+}
+
+/// Tell why Node.js is not the required one, in the same cases as `init_env` warns.
+pub fn find_problem() -> Option<String> {
+    let node_version = get_default_version()?;
+    if find_sdk_home().is_some() {
+        return None;
+    }
+    find_mismatch("Node.js", &node_version, get_system_version())
+        .map(|problem| format!("{} (required by .node-version)", problem))
+}
+
+/// Version of Node.js in PATH
+fn get_system_version() -> Option<String> {
+    get_command_version("node", "--version", "v")
 }
 
 fn find_node_home(

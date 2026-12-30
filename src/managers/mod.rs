@@ -1,5 +1,6 @@
 use crate::command_utils::CommandOutput;
 use crate::common::notification::send_notification;
+use crate::common::tool::Tool;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
@@ -49,15 +50,193 @@ pub const COMMANDS: &'static [&'static str] = &[
     "sbom",
     "skills",
 ];
-pub const MANAGERS: &'static [&'static str] = &[
-    "maven", "gradle", "kotlin", "sbt", "bld", "npm", "cargo", "cmake", "meson", "composer",
-    "bundle", "go", "swift", "bazel", "poetry", "pip", "pipenv", "uv", "lein", "rebar3",
-    "mix", "dart", "zig", "xmake",
+
+/// Package manager, which is used to list and run tasks, and by `tk --doctor`
+pub struct Manager {
+    pub name: &'static str,
+    /// Check whether the project file exists in the current directory
+    pub is_available: fn() -> bool,
+    pub tool: Tool,
+    /// Script of the project that is preferred to the command in PATH, such as `gradlew`
+    wrapper: Option<&'static str>,
+    run_task: ManagerTask,
+}
+
+impl Manager {
+    const fn new(name: &'static str, is_available: fn() -> bool, tool: Tool, run_task: ManagerTask) -> Self {
+        Manager { name, is_available, tool, wrapper: None, run_task }
+    }
+
+    const fn with_wrapper(mut self, wrapper: &'static str) -> Self {
+        self.wrapper = Some(wrapper);
+        self
+    }
+
+    /// Message if the project file exists, but the command required by it is not available
+    pub fn describe_missing_tool(&self) -> Option<String> {
+        (!(self.tool.is_available)()).then(|| self.tool.describe_missing(get_manager_file_name(self.name)))
+    }
+
+    /// Message if the wrapper is ignored
+    pub fn describe_ignored_wrapper(&self) -> Option<String> {
+        self.wrapper.and_then(get_wrapper_problem)
+    }
+}
+
+/// All package managers. Tasks are listed and executed in this order.
+pub const MANAGERS: &'static [Manager] = &[
+    Manager::new(
+        "maven",
+        maven::is_available,
+        Tool::new("maven", "https://maven.apache.org/", maven::is_command_available),
+        maven::run_task,
+    )
+    .with_wrapper("mvnw"),
+    Manager::new(
+        "gradle",
+        gradle::is_available,
+        Tool::new("gradle", "https://gradle.org/", gradle::is_command_available),
+        gradle::run_task,
+    )
+    .with_wrapper("gradlew"),
+    Manager::new(
+        "kotlin",
+        kotlin_toolchain::is_available,
+        Tool::new("Kotlin Toolchain", "https://kotlin-toolchain.org/", kotlin_toolchain::is_command_available),
+        kotlin_toolchain::run_task,
+    ),
+    Manager::new(
+        "sbt",
+        sbt::is_available,
+        Tool::new("sbt", "https://www.scala-sbt.org/", sbt::is_command_available),
+        sbt::run_task,
+    ),
+    Manager::new(
+        "bld",
+        bld::is_available,
+        Tool::new("bld", "https://rife2.com/bld", bld::is_command_available),
+        bld::run_task,
+    ),
+    Manager::new(
+        "npm",
+        npm::is_available,
+        Tool::new("npm", "https://nodejs.org", npm::is_command_available),
+        npm::run_task,
+    ),
+    Manager::new(
+        "cargo",
+        cargo::is_available,
+        Tool::new("cargo", "https://doc.rust-lang.org/cargo/", cargo::is_command_available),
+        cargo::run_task,
+    ),
+    Manager::new(
+        "composer",
+        composer::is_available,
+        Tool::new("composer", "https://getcomposer.org/", composer::is_command_available),
+        composer::run_task,
+    ),
+    Manager::new(
+        "bundle",
+        bundler::is_available,
+        Tool::new("bundle", "https://bundler.io/", bundler::is_command_available),
+        bundler::run_task,
+    ),
+    Manager::new(
+        "go",
+        golang::is_available,
+        Tool::new("go", "https://go.dev/", golang::is_command_available),
+        golang::run_task,
+    ),
+    Manager::new(
+        "cmake",
+        cmakeconan::is_available,
+        Tool::new("cmake", "https://cmake.org/", cmakeconan::is_command_available),
+        cmakeconan::run_task,
+    ),
+    Manager::new(
+        "meson",
+        meson::is_available,
+        Tool::new("meson", "https://mesonbuild.com", meson::is_command_available),
+        meson::run_task,
+    ),
+    Manager::new(
+        "swift",
+        swift::is_available,
+        Tool::new("swift", "https://www.swift.org/", swift::is_command_available),
+        swift::run_task,
+    ),
+    Manager::new(
+        "bazel",
+        bazel::is_available,
+        Tool::new("bazel", "https://bazel.build/", bazel::is_command_available),
+        bazel::run_task,
+    ),
+    Manager::new(
+        "poetry",
+        poetry::is_available,
+        Tool::new("poetry", "https://python-poetry.org/", poetry::is_command_available),
+        poetry::run_task,
+    ),
+    Manager::new(
+        "pipenv",
+        pipenv::is_available,
+        Tool::new("pipenv", "https://pipenv.pypa.io/en/latest/", pipenv::is_command_available),
+        pipenv::run_task,
+    ),
+    Manager::new(
+        "pip",
+        requirements::is_available,
+        Tool::new("pip", "https://pypi.org/project/pip/", requirements::is_command_available)
+            .with_hint(". uv(https://github.com/astral-sh/uv) is used instead if it's installed and .venv exists"),
+        requirements::run_task,
+    ),
+    Manager::new(
+        "uv",
+        uv::is_available,
+        Tool::new("uv", "https://github.com/astral-sh/uv", uv::is_command_available),
+        uv::run_task,
+    ),
+    Manager::new(
+        "lein",
+        lein::is_available,
+        Tool::new("lein", "https://leiningen.org/", lein::is_command_available),
+        lein::run_task,
+    ),
+    Manager::new(
+        "rebar3",
+        rebar3::is_available,
+        Tool::new("rebar3", "https://rebar3.readme.io/", rebar3::is_command_available),
+        rebar3::run_task,
+    ),
+    Manager::new(
+        "mix",
+        mix::is_available,
+        Tool::new("mix", "https://hexdocs.pm/mix/1.13/Mix.html", mix::is_command_available),
+        mix::run_task,
+    ),
+    Manager::new(
+        "dart",
+        dart::is_available,
+        Tool::new("dart", "https://dart.dev/guides/packages", dart::is_command_available),
+        dart::run_task,
+    ),
+    Manager::new(
+        "zig",
+        zig::is_available,
+        Tool::new("zig", "https://ziglang.org/", zig::is_command_available),
+        zig::run_task,
+    ),
+    Manager::new(
+        "xmake",
+        xmake::is_available,
+        Tool::new("xmake", "https://xmake.io/", xmake::is_command_available),
+        xmake::run_task,
+    ),
 ];
 
 /// Tell why the wrapper of the project, such as `gradlew`, is ignored: it has no execute permission, which is
 /// usual if it was committed on Windows. There is no such permission on Windows.
-pub fn get_wrapper_problem(wrapper: &str) -> Option<String> {
+fn get_wrapper_problem(wrapper: &str) -> Option<String> {
     let path = format!("./{}", wrapper);
     let ignored = cfg!(unix) && Path::new(&path).is_file() && which(&path).is_err();
     ignored.then(|| format!("{} is ignored because it's not executable, please run `chmod +x {}`", path, wrapper))
@@ -70,81 +249,12 @@ pub fn warn_ignored_wrapper(wrapper: &str) {
     }
 }
 
+fn available_managers() -> impl Iterator<Item = &'static Manager> {
+    MANAGERS.iter().filter(|manager| (manager.is_available)())
+}
+
 pub fn get_available_managers() -> Vec<String> {
-    let mut managers = Vec::new();
-    if maven::is_available() {
-        managers.push("maven".to_string());
-    }
-    if gradle::is_available() {
-        managers.push("gradle".to_string());
-    }
-    if kotlin_toolchain::is_available() {
-        managers.push("kotlin".to_string());
-    }
-    if sbt::is_available() {
-        managers.push("sbt".to_string());
-    }
-    if bld::is_available() {
-        managers.push("bld".to_string());
-    }
-    if npm::is_available() {
-        managers.push("npm".to_string());
-    }
-    if cargo::is_available() {
-        managers.push("cargo".to_string());
-    }
-    if composer::is_available() {
-        managers.push("composer".to_string());
-    }
-    if bundler::is_available() {
-        managers.push("bundle".to_string());
-    }
-    if golang::is_available() {
-        managers.push("go".to_string());
-    }
-    if cmakeconan::is_available() {
-        managers.push("cmake".to_string());
-    }
-    if meson::is_available() {
-        managers.push("meson".to_string());
-    }
-    if swift::is_available() {
-        managers.push("swift".to_string());
-    }
-    if bazel::is_available() {
-        managers.push("bazel".to_string());
-    }
-    if poetry::is_available() {
-        managers.push("poetry".to_string());
-    }
-    if pipenv::is_available() {
-        managers.push("pipenv".to_string());
-    }
-    if requirements::is_available() {
-        managers.push("pip".to_string());
-    }
-    if uv::is_available() {
-        managers.push("uv".to_string());
-    }
-    if lein::is_available() {
-        managers.push("lein".to_string());
-    }
-    if rebar3::is_available() {
-        managers.push("rebar3".to_string());
-    }
-    if mix::is_available() {
-        managers.push("mix".to_string());
-    }
-    if dart::is_available() {
-        managers.push("dart".to_string());
-    }
-    if zig::is_available() {
-        managers.push("zig".to_string());
-    }
-    if xmake::is_available() {
-        managers.push("xmake".to_string());
-    }
-    managers
+    available_managers().map(|manager| manager.name.to_owned()).collect()
 }
 
 pub fn get_manager_file_name(runner: &str) -> &'static str {
@@ -245,288 +355,21 @@ pub type ManagerTask = fn(&str, &[&str], bool) -> Result<CommandOutput, Report<K
 
 /// Find available managers which support the task, or only the given one if `runner` is not empty.
 /// Nothing is executed, and the result is empty if the task is not supported.
-/// Managers are in the same order as `get_available_managers`, and their tasks are executed in this order.
+/// Managers are in the order of `MANAGERS`, and their tasks are executed in this order.
 pub fn find_tasks(
     runner: &str,
     task_name: &str,
 ) -> Result<Vec<(&'static str, ManagerTask)>, Report<KeeperError>> {
     let mut queue: Vec<(&'static str, ManagerTask)> = vec![];
-    if maven::is_available() {
-        if maven::is_command_available() {
-            queue.push(("maven", maven::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] maven(https://maven.apache.org/) command not available for pom.xml"
-                    .bold()
-                    .red()
-            );
-            warn_ignored_wrapper("mvnw");
-        }
-    }
-    if gradle::is_available() {
-        if gradle::is_command_available() {
-            queue.push(("gradle", gradle::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] gradle(https://gradle.org/) command not available"
-                    .bold()
-                    .red()
-            );
-            warn_ignored_wrapper("gradlew");
-        }
-    }
-    if kotlin_toolchain::is_available() {
-        if kotlin_toolchain::is_command_available() {
-            queue.push(("kotlin", kotlin_toolchain::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] Kotlin Toolchain(https://kotlin-toolchain.org) command not available"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if sbt::is_available() {
-        if sbt::is_command_available() {
-            queue.push(("sbt", sbt::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] sbt(https://www.scala-sbt.org/) command not available for build.sbt"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if bld::is_available() {
-        if bld::is_command_available() {
-            queue.push(("bld", bld::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] bld(https://rife2.com/bld) command not available"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if npm::is_available() {
-        if npm::is_command_available() {
-            queue.push(("npm", npm::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] npm(https://nodejs.org/) command not available for package.json"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if cargo::is_available() {
-        if cargo::is_command_available() {
-            queue.push(("cargo", cargo::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] cargo(https://doc.rust-lang.org/cargo/) command not available for Cargo.toml"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if composer::is_available() {
-        if composer::is_command_available() {
-            queue.push(("composer", composer::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] composer(https://getcomposer.org) command not available for composer.json"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if bundler::is_available() {
-        if bundler::is_command_available() {
-            queue.push(("bundle", bundler::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] bundle(https://bundler.io/) command not available for Gemfile"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if golang::is_available() {
-        if golang::is_command_available() {
-            queue.push(("go", golang::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] go(https://go.dev/) command not available for go.mod"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if cmakeconan::is_available() {
-        if cmakeconan::is_command_available() {
-            queue.push(("cmake", cmakeconan::run_task));
-        } else {
-            println!("{}", "[tk] cmake and conan(https://github.com/conan-io/cmake-conan/) command not available for CMakeLists.txt and conanfile.txt".bold().red());
-        }
-    }
-    if meson::is_available() {
-        if meson::is_command_available() {
-            queue.push(("meson", meson::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] meson(https://mesonbuild.com) command not available for meson.build"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if swift::is_available() {
-        if swift::is_command_available() {
-            queue.push(("swift", swift::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] swift(https://www.swift.org/) command not available for Package.swift"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if bazel::is_available() {
-        if bazel::is_command_available() {
-            queue.push(("bazel", bazel::run_task));
-        } else {
-            println!(
-                "{}",
-                format!(
-                    "[tk] bazel(https://bazel.build/) command not available for {}",
-                    bazel::get_build_file()
-                )
-                .bold()
-                .red()
-            );
-        }
-    }
-    if poetry::is_available() {
-        if poetry::is_command_available() {
-            queue.push(("poetry", poetry::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] poetry(https://python-poetry.org/) command not available for pyproject.toml"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if pipenv::is_available() {
-        if pipenv::is_command_available() {
-            queue.push(("pipenv", pipenv::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] pipenv(https://pipenv.pypa.io/en/latest/) command not available for Pipfile"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if requirements::is_available() {
-        if requirements::is_command_available() {
-            queue.push(("pip", requirements::run_task));
-        } else {
-            println!("{}", "[tk] pip(https://pypi.org/project/pip/) command not available for requirements.txt. uv(https://github.com/astral-sh/uv) is used instead if it's installed and .venv exists".bold().red());
-        }
-    }
-    if uv::is_available() {
-        if uv::is_command_available() {
-            queue.push(("uv", uv::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] uv(https://github.com/astral-sh/uv) command not available for uv.lock"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if lein::is_available() {
-        if lein::is_command_available() {
-            queue.push(("lein", lein::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] lein(https://leiningen.org/) command not available for project.clj"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if rebar3::is_available() {
-        if rebar3::is_command_available() {
-            queue.push(("rebar3", rebar3::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] rebar3(https://rebar3.readme.io/) command not available for rebar.config"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if mix::is_available() {
-        if mix::is_command_available() {
-            queue.push(("mix", mix::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] mix(https://hexdocs.pm/mix/1.13/Mix.html) command not available for mix.exs"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if dart::is_available() {
-        if dart::is_command_available() {
-            queue.push(("dart", dart::run_task));
-        } else {
-            println!("{}", "[tk] dart(https://dart.dev/guides/packages) command not available for pubspec.yaml".bold().red());
-        }
-    }
-    if zig::is_available() {
-        if zig::is_command_available() {
-            queue.push(("zig", zig::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] zig(https://ziglang.org/) command not available for build.zig"
-                    .bold()
-                    .red()
-            );
-        }
-    }
-    if xmake::is_available() {
-        if xmake::is_command_available() {
-            queue.push(("xmake", xmake::run_task));
-        } else {
-            println!(
-                "{}",
-                "[tk] xmake(https://xmake.io/) command not available for xmake.lua"
-                    .bold()
-                    .red()
-            );
+    for manager in available_managers() {
+        match manager.describe_missing_tool() {
+            None => queue.push((manager.name, manager.run_task)),
+            Some(problem) => {
+                println!("{}", format!("[tk] {}", problem).bold().red());
+                if let Some(wrapper) = manager.wrapper {
+                    warn_ignored_wrapper(wrapper);
+                }
+            }
         }
     }
     if queue.is_empty() {
