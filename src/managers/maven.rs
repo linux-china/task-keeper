@@ -142,6 +142,7 @@ fn get_start_command_line() -> String {
         .unwrap_or("<project></project>".to_owned());
     if pom_xml.contains("<artifactId>spring-boot-starter-web</artifactId>")
         || pom_xml.contains("<artifactId>spring-boot-starter-webflux</artifactId>")
+        || pom_xml.contains("<artifactId>spring-boot-starter-webmvc</artifactId>")
     {
         format!("{} spring-boot:run", get_mvn_command())
     } else if pom_xml.contains("<artifactId>quarkus-maven-plugin</artifactId>") {
