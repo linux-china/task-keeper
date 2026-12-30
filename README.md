@@ -220,6 +220,10 @@ Available
 
 Available. Please install `cargo-tree`, `cargo-outdated`.
 
+### Blood
+
+Available. Please refer [Blood](https://blood-lang.org/)
+
 ### Composer
 
 Available. `build`, `start`, `test` and `doc` require the script with the same name in `composer.json`, but `start` is always
