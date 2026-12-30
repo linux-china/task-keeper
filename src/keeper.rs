@@ -194,8 +194,8 @@ fn refuse_managers(task_name: &str, managers: &[&str], failed_runners: &[&str]) 
 }
 
 fn contains_task(runner: &str, tasks: &[Task], task_name: &str) -> bool {
-    // rake tasks accept arguments after the name, e.g. `tk 'greet[Bob,Hi]'`
-    let task_name = if runner == "rake" {
+    // rake and jake tasks accept arguments after the name, e.g. `tk 'greet[Bob,Hi]'`
+    let task_name = if matches!(runner, "rake" | "jake") {
         runners::rakefile::get_task_name(task_name)
     } else {
         task_name
@@ -313,12 +313,15 @@ mod tests {
     }
 
     #[test]
-    fn test_contains_task_with_rake_args() {
-        let tasks = [task!("greet", "rake", "[name,greeting] Say hi")];
-        assert!(contains_task("rake", &tasks, "greet"));
-        assert!(contains_task("rake", &tasks, "greet[Bob,Hi]"));
-        assert!(!contains_task("rake", &tasks, "hello[Bob]"));
-        // only rake supports arguments in the task name
+    fn test_contains_task_with_args() {
+        for runner in ["rake", "jake"] {
+            let tasks = [task!("greet", runner, "[name,greeting] Say hi")];
+            assert!(contains_task(runner, &tasks, "greet"));
+            assert!(contains_task(runner, &tasks, "greet[Bob,Hi]"));
+            assert!(!contains_task(runner, &tasks, "hello[Bob]"));
+        }
+        // other runners don't support arguments in the task name
+        let tasks = [task!("greet", "make")];
         assert!(!contains_task("make", &tasks, "greet[Bob,Hi]"));
     }
 

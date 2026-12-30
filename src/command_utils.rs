@@ -4,6 +4,7 @@ use crate::signals::{is_interrupted, RunningChildGuard};
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
@@ -451,7 +452,7 @@ pub fn describe_command(command: &Command) -> String {
 
 /// Replace passwords of URLs in an argument or a command line with `***`, e.g. `postgres://user:***@host/db`.
 /// The scheme can be followed by the user directly, such as `mysql:user:password@host/db`, which is valid for usql.
-fn redact_passwords(text: &str) -> String {
+pub fn redact_passwords(text: &str) -> String {
     static PASSWORDS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
         [
             // `@` may be part of the user or the password, and the last one before the path separates the host
@@ -838,12 +839,17 @@ pub fn listing_failed(command_name: &str, args: &[&str], status: &ExitStatus, re
     KeeperError::FailedToListTasks(text).into_report()
 }
 
+/// Remove ANSI escape codes, such as colors, which some tools print even if the output is not a terminal.
+pub fn strip_ansi_codes(output: &str) -> Cow<'_, str> {
+    Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap().replace_all(output, "")
+}
+
 /// First and last lines of the output without blank lines and ANSI escape codes. Both ends are required,
 /// because the reason is at the beginning of most outputs, but at the end of a Python traceback.
 fn summarize_output(output: &str) -> String {
     const HALF: usize = 5;
-    // some tools print colors even if stderr is not a terminal, such as go-task
-    let output = Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap().replace_all(output, "");
+    // such as those of go-task
+    let output = strip_ansi_codes(output);
     let mut lines: Vec<&str> = output.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
     let omitted = format!("... ({} more lines)", lines.len().saturating_sub(HALF * 2));
     if lines.len() > HALF * 2 {

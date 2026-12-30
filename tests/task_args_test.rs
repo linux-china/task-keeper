@@ -196,6 +196,34 @@ fn test_bun_shell() {
     assert!(output.ends_with("[0][hello][--name][a  b][$HOME;*]\n"), "{}", output);
 }
 
+/// Positional arguments are those of the task in brackets, because jake takes them as names of other tasks
+#[test]
+fn test_jake() {
+    let project = create_project("jakefile.js", "");
+    let jake = project.path().join("bin/jake");
+    let list = "jake greet[name,greeting]  # Say hi\njake hello  # Fix #12\n";
+    let script = format!("[ \"$1\" = --tasks ] && printf '{}' && exit\n", list);
+    std::fs::write(&jake, FAKE_TOOL.replacen('\n', &format!("\n{}", script), 1)).unwrap();
+    std::fs::set_permissions(&jake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| run(project.path(), "jake", args);
+    for (args, command) in [
+        (&["greet"][..], "jake[greet]"),
+        (&["greet[Bob,Hi]"], "jake[greet[Bob,Hi]]"),
+        (&["greet", "-", "a  b", "$HOME;*"], "jake[greet[a  b,$HOME;*]]"),
+        (&["greet", "-", "Bob", "A=1", "--quiet", "--", "-C", "."], "jake[-C][.][greet[Bob]][A=1][--quiet]"),
+        (&["hello", "--quiet"], "jake[hello][--quiet]"),
+    ] {
+        assert_eq!(task_output(&run(args)), format!("{}\n", command));
+    }
+    assert_refused(&run(&["greet", "-", "Hi, Bob"]), r#"["Hi, Bob"]"#);
+    // jake would execute the default task
+    assert_refused(&run(&["greet[a=b]"]), r#"["a=b"]"#);
+    // names are always those of tasks
+    let output = run(&["greet", "Bob"]);
+    assert_eq!(output.status.code(), Some(1), "{:?}", output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no tasks found: Bob"), "{:?}", output);
+}
+
 #[test]
 fn test_ant() {
     let project = create_project("build.xml", r#"<project name="demo"><target name="hello"/></project>"#);

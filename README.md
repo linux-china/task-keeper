@@ -63,7 +63,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * make(GNUmakefile, makefile, Makefile): https://www.gnu.org/software/make/manual/make.html, [Modern Make](https://github.com/tj/mmake) support
 * ant(build.xml): https://ant.apache.org/
 * npm(package.json): https://docs.npmjs.com/cli/v8/using-npm/scripts
-* jake(jakefile.js): https://jakejs.com
+* jake(jakefile.js): https://jakejs.com , task arguments supported: `tk greet - Bob Hi` or `tk 'greet[Bob,Hi]'`
 * deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
 * just(justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
@@ -436,6 +436,9 @@ Arguments are passed to the task, or refused with an error if it's impossible, b
   `tk hello -- --allow-net` for Deno
 * Taskfile.ts: arguments of the function, such as `export async function hello(name: string)` for `tk hello - Jackie`
 * Amberfile: arguments of the function, whose type should be `Text`
+* jake: arguments before the first option are those of the task, so `tk greet - Bob Hi --quiet` runs
+  `jake greet[Bob,Hi] --quiet`. `name=value` is an environment variable, as in jake. Arguments with `,` or `[` are refused,
+  because jake can't escape them
 
 # Todo
 

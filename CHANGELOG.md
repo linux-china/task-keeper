@@ -55,6 +55,10 @@
   detected, because Grunt doesn't support it
 - make: detect `GNUmakefile` and `makefile`, and list tasks of the file used by make if there are several ones, instead of
   those of `Makefile`, which failed with `No rule to make target`
+- jake: run tasks with parameters, such as `tk greet - Bob` or `tk 'greet[Bob]'` for `jake greet[Bob]`, instead of
+  `no tasks found`. The name was `greet[name]` with the parameters, which are displayed in the description now
+- jake: run tasks if the environment variable `CI` is set, or on Windows. Jake prints colors in this case, which were part of
+  the names. Descriptions are no longer truncated at `#`, and other output of the jakefile is no longer listed as tasks
 - Markdown: support `bash` code blocks in README.md, which are run by `bash` instead of `sh`
 - just: support recipes in nested modules, such as `tk a::c::deep`, and aliases, such as `tk b` for `alias b := build`,
   instead of `no tasks found`

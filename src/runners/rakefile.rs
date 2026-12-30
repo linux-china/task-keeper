@@ -24,26 +24,27 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    Ok(parse_tasks(&capture_task_list("rake", &["-AT"])?))
+    Ok(parse_tasks(&capture_task_list("rake", &["-AT"])?, "rake"))
 }
 
-/// Parse the output of `rake -AT`, e.g. `rake greet[name,greeting]  # Say hi`.
+/// Parse the output of `rake -AT` or `jake --tasks`, e.g. `rake greet[name,greeting]  # Say hi`.
 /// The argument names are not part of the task name, so they are displayed in the description.
-fn parse_tasks(rake_output: &str) -> Vec<Task> {
-    rake_output
+pub fn parse_tasks(output: &str, runner: &str) -> Vec<Task> {
+    output
         .lines()
-        .filter_map(|line| line.strip_prefix("rake ")?.split_once("  # "))
+        .filter_map(|line| line.strip_prefix(runner)?.strip_prefix(' ')?.split_once("  # "))
         .map(|(signature, comment)| {
             let signature = signature.trim();
             let task_name = get_task_name(signature);
             let arg_names = &signature[task_name.len()..];
             let description = format!("{} {}", arg_names, comment.trim());
-            task!(task_name, "rake", description.trim())
+            task!(task_name, runner, description.trim())
         })
         .collect()
 }
 
-/// Get the task name without arguments, e.g. `greet` for `greet[Bob,Hi]`, with the same rule as rake.
+/// Get the task name without arguments, e.g. `greet` for `greet[Bob,Hi]`, with the same rule as rake. It's used for
+/// jake too.
 pub fn get_task_name(task: &str) -> &str {
     match task.find('[') {
         Some(offset) if offset > 0 && task.ends_with(']') => &task[..offset],
@@ -79,7 +80,7 @@ rake greet[name,greeting]  # Say hi
 rake nodesc[x]             # \n\
 rake plain                 # Fix issue #12 [wip]
 rake with space            # \n";
-        let tasks: Vec<(String, String)> = parse_tasks(text)
+        let tasks: Vec<(String, String)> = parse_tasks(text, "rake")
             .into_iter()
             .map(|task| (task.name, task.description))
             .collect();
