@@ -106,6 +106,10 @@
   the running one handled Ctrl+C and exited with 0, as many dev servers do. So were tasks with the same name in other runners
 - Ctrl+C stops the next steps of a task in the same way: a VS Code task after its `dependsOn`, `chain` of uv scripts, the build
   after the configuration of CMake and Meson, and `self-update` of Gradle. The status in the notification is 130 too
+- SIGTERM and SIGHUP that are sent to `tk` only, such as SIGTERM by `docker stop`, are forwarded to the running task, and `tk`
+  waits for it to clean up. The task was still running after `tk` was terminated, and `docker stop` waited until it timed out.
+  Commands of shells get the signal too, such as `node server.js` of `cd web && node server.js` or of a script of npm, and the
+  remaining tasks are not executed. It's not available on Windows
 - Commands to list tasks, such as `cargo xtask --help` and `rake -AT`, are executed at the same time, instead of one by one.
   They are executed before any task, so please use `tk -r make hello` to skip those of other runners
 - **Breaking**: the exit code of `tk --doctor` is 1 if there is any problem, so it can be used in CI

@@ -1,10 +1,10 @@
-use crate::command_utils::is_interrupted;
 use crate::common::notification::send_notification;
 use crate::common::parse_pyproject_toml;
 use crate::errors::KeeperError;
 use crate::managers::ManagerTask;
 use crate::models::Task;
 use crate::runners::RUNNERS;
+use crate::signals::is_interrupted;
 use crate::{managers, runners};
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
@@ -54,7 +54,8 @@ const OUTDATED: &str = "outdated";
 
 /// Run tasks one by one, and stop at the first failed one, except for `outdated` of package managers.
 /// All names are checked first, and nothing is executed if any of them is not found.
-/// Ctrl+C cancels the remaining tasks too, even if the running one handles it and succeeds, such as a dev server.
+/// Ctrl+C and SIGTERM cancel the remaining tasks too, even if the running one handles it and succeeds,
+/// such as a dev server.
 pub fn run_tasks(
     cli_runner: &str,
     target_task_names: &[&str],

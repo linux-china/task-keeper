@@ -1,4 +1,5 @@
-//! Helpers shared by tests
+//! Helpers shared by tests, each of which uses only some of them
+#![allow(dead_code)]
 
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -15,18 +16,26 @@ pub const INTERRUPTED: &str = "[tk] interrupted, and the remaining tasks are not
 /// Run tk, and press Ctrl+C once the file `started` is created in the directory: the terminal sends SIGINT to tk and
 /// its task, which are in the same process group.
 pub fn interrupt(dir: &Path, command: &mut Command) -> Output {
+    stop(dir, command, "INT", true)
+}
+
+/// Run tk, and send the signal once the file `started` is created in the directory, either to its process group,
+/// or only to tk.
+pub fn stop(dir: &Path, command: &mut Command, signal: &str, to_group: bool) -> Output {
     let mut child =
         command.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !dir.join("started").exists() && Instant::now() < deadline {
+    // tk may exit before that if the test is wrong
+    while child.try_wait().unwrap().is_none() && !dir.join("started").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     let group = format!("-{}", child.id());
-    assert!(Command::new("kill").args(["-INT", "--", &group]).status().unwrap().success());
+    let target = if to_group { group.clone() } else { child.id().to_string() };
+    assert!(Command::new("kill").args([&format!("-{signal}"), "--", &target]).status().unwrap().success());
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
-            panic!("tk is not stopped by Ctrl+C");
+            panic!("tk is not stopped by SIG{signal}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }

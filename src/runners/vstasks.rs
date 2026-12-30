@@ -1,10 +1,11 @@
 use crate::command_utils::{
-    append_args, exit_code, is_interrupted, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
+    append_args, exit_code, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
     split_command_line, CommandOutput, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
 use crate::errors::KeeperError;
 use crate::models::Task;
+use crate::signals::is_interrupted;
 use crate::task;
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
@@ -816,7 +817,7 @@ impl<'a> Execution<'a> {
         let Some(command) = &task.command else {
             return true;
         };
-        // a dependency may handle Ctrl+C and succeed, such as a dev server
+        // a dependency may handle Ctrl+C or SIGTERM and succeed, such as a dev server
         if is_interrupted() {
             self.first_failure.lock().unwrap().get_or_insert_with(|| Err(KeeperError::Interrupted.into_report()));
             return false;
