@@ -17,6 +17,7 @@
 - Gradle and Maven: use `gradle` or `mvn` in PATH if `gradlew` or `mvnw` is not executable, with a warning to run
   `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8
+- Fix panic if a task or `tk -- <command>` is executed in a directory that has been deleted
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`

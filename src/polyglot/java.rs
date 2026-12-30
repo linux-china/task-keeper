@@ -8,12 +8,13 @@ use crate::polyglot::sdk::{
 };
 
 pub fn is_available() -> bool {
-    let current_dir = env::current_dir().unwrap();
-    current_dir.join(".java-version").exists()
-        || current_dir.join(".sdkmanrc").exists()
-        || current_dir.join("pom.xml").exists()
-        || current_dir.join("build.gradle.kts").exists()
-        || current_dir.join("build.gradle").exists()
+    env::current_dir()
+        .map(|dir| {
+            [".java-version", ".sdkmanrc", "pom.xml", "build.gradle.kts", "build.gradle"]
+                .iter()
+                .any(|name| dir.join(name).exists())
+        })
+        .unwrap_or(false)
 }
 
 /// JDK version in `.java-version`
