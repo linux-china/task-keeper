@@ -387,7 +387,7 @@ pub fun world() {
 
 * cargo-xtask: https://github.com/linux-china/xtask-demo . The alias `xtask` is required, such as in `.cargo/config.toml`,
   because tasks are executed by `cargo xtask`
-* go-xtask: https://github.com/linux-china/xtask-go-demo
+* go-xtask: https://github.com/linux-china/xtask-go-demo . `xtask/main.go` is required, and it can use other files in `xtask`
 
 ### usql with  queries.sql
 

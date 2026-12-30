@@ -95,6 +95,8 @@
   sections of commands, such as `Commands:` of clap and `Available Commands:` of cobra, only they are parsed
 - xtask for Rust: fix package managers refused if the project has the directory `xtask`, but no alias for `cargo xtask`: `tk build`
   failed with `tasks of xtask can't be listed`
+- xtask for Go: run `go run ./xtask` instead of `go run xtask/main.go` if the package has other files, such as `xtask/helper.go`,
+  which failed with `undefined: helper`
 - bld and Kotlin Toolchain: directories named `bld` or `kotlin` are no longer detected as wrapper scripts, which failed with
   `bld command not available`
 - bld and Kotlin Toolchain: suggest `chmod +x bld` if the wrapper script is not executable, instead of

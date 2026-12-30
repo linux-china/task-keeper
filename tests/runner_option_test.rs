@@ -213,3 +213,17 @@ fn test_errors_are_displayed_in_order() {
         .map(|text| stdout.find(text).unwrap_or_else(|| panic!("{text}: {stdout}")));
     assert!(positions.is_sorted(), "{stdout}");
 }
+
+/// Tasks are listed and executed by the same package: `./xtask` if it has several files, otherwise `xtask/main.go`,
+/// which works for `//go:build ignore` too.
+#[test]
+fn test_go_package_of_xtask() {
+    let dir = create_project();
+    let root = dir.path();
+    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\necho '  hello  Say hi'\n", root.join("commands.log").display());
+    std::fs::write(root.join("fake-bin/go"), script).unwrap();
+    let run = || run_tk(root, &["-r", "xtask-go", "hello", "-v"]).1;
+    assert_eq!(run(), ["run xtask/main.go --help", "run xtask/main.go hello -v"]);
+    std::fs::write(root.join("xtask/helper.go"), "package main").unwrap();
+    assert_eq!(run(), ["run ./xtask --help", "run ./xtask hello -v"]);
+}

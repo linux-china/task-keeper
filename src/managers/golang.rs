@@ -2,6 +2,7 @@ use crate::command_utils::{run_command_line_with_args, CommandOutput};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
+use std::fs::DirEntry;
 use std::path::Path;
 use which::which;
 
@@ -74,19 +75,22 @@ fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
 }
 
 /// Whether the directory has a package to build. `go build` fails with "no Go files" if all packages are in
-/// subdirectories, such as `cmd/app`, or if there are only tests. Files starting with `_` or `.` are ignored by Go.
+/// subdirectories, such as `cmd/app`, or if there are only tests.
 fn has_go_files(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return true;
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        name.ends_with(".go")
-            && !name.ends_with("_test.go")
-            && !name.starts_with(['_', '.'])
-            && entry.path().is_file()
-    })
+    entries.flatten().any(|entry| is_go_file(&entry))
+}
+
+/// Whether `go build` compiles the file. Tests are excluded, and files starting with `_` or `.` are ignored by Go.
+pub fn is_go_file(entry: &DirEntry) -> bool {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    name.ends_with(".go")
+        && !name.ends_with("_test.go")
+        && !name.starts_with(['_', '.'])
+        && entry.path().is_file()
 }
 
 pub fn run_task(
