@@ -85,7 +85,8 @@ fn test_manager_that_fails_to_start() {
     let (code, commands, stderr) = run_tk(dir.path(), &["outdated"]);
     assert_eq!(code, 1, "{stderr}");
     assert_eq!(commands, ALL[1..], "{stderr}");
-    assert!(stderr.starts_with("[tk] outdated from npm: TK-100500: failed to run tasks: "), "{stderr}");
+    let reason = r#"TK-100500: failed to run tasks: "npm" "outdated": No such file or directory (os error 2)"#;
+    assert_eq!(stderr, format!("[tk] outdated from npm: {reason}\n{reason}\n"));
 }
 
 #[test]

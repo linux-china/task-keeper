@@ -150,6 +150,11 @@ fn run_configuration(
         ))
         .into_report());
     }
+    match configuration.type_value.as_str() {
+        "maven" | "maven-run" => managers::warn_ignored_wrapper("mvnw"),
+        "gradle" => managers::warn_ignored_wrapper("gradlew"),
+        _ => {}
+    }
     let args = get_full_args(&command_name, configuration, task_args)?;
     let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     if is_command_available(&command_name) {

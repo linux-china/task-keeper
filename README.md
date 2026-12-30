@@ -367,6 +367,9 @@ SELECT * FROM users;
 SELECT * FROM users WHERE id = 1;
 ```
 
+The database can also be given by the environment variable `DSN_URL`, or `DSN_URL` in `.env`, which overrides the one in
+`queries.sql`. Its password is printed as `***` by `--verbose`.
+
 SQL Types support now:
 
 - QUERY: query data
@@ -481,6 +484,7 @@ Snippets justfile: `$HOME/.tk/snippets.just`.
 
 Please set `TK_TASK_ID` for task unique name, and Task Keeper will send notification when the task finished,
 including the command line after double dash, such as `tk -- npm run build`.
+If the task can't be started, such as a missing command, the status is 1 and the reason is in `stderr`.
 
 * NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject. One message for each task.
 * Output saved on OSS: `TK_TASK_ID` environment variable to set OSS object name, such as `tasks/random-uuid`.

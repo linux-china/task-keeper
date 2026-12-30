@@ -119,11 +119,14 @@ fn write_tasks(dir: &Path) {
         .iter()
         .map(|(name, code)| format!("```shell {{#{}}}\n{}\n```\n\n", name, code))
         .collect();
+    // executed by stdin of the stub, which prints it
+    let text = text + "```javascript {#js .node}\nconsole.log(1)\n```\n";
     std::fs::write(dir.join("README.md"), text).unwrap();
     std::fs::create_dir(dir.join(".vscode")).unwrap();
     let vscode_tasks = r#"{"tasks": [
         {"label": "vs-build", "type": "shell", "command": "echo out-build", "dependsOn": ["vs-gen"]},
-        {"label": "vs-gen", "type": "shell", "command": "echo out-gen"}
+        {"label": "vs-gen", "type": "shell", "command": "echo out-gen"},
+        {"label": "vs-missing", "type": "process", "command": "tk-no-such-command", "dependsOn": ["vs-gen"]}
     ]}"#;
     std::fs::write(dir.join(".vscode/tasks.json"), vscode_tasks).unwrap();
     let scripts = r#"
@@ -131,6 +134,8 @@ fn write_tasks(dir: &Path) {
 one = ["sh", "-c", "echo out-one"]
 two = ["sh", "-c", "echo out-two; exit $EXIT_CODE"]
 three = ["sh", "-c", "echo out-three"]
+missing = ["tk-no-such-command"]
+broken = { chain = ["one", "missing"] }
 nested = { chain = ["one", "two"] }
 all = { chain = ["nested", "three"] }
 "#;
@@ -138,6 +143,7 @@ all = { chain = ["nested", "three"] }
     std::fs::write(dir.join("CMakeLists.txt"), "").unwrap();
     std::fs::write(dir.join("Gemfile"), "").unwrap();
     std::fs::write(dir.join("pubspec.yaml"), "").unwrap();
+    std::fs::write(dir.join("WORKSPACE"), "").unwrap();
     std::fs::create_dir(dir.join("bin")).unwrap();
     // `uv` is only required to be available
     for (name, script) in [
@@ -145,9 +151,13 @@ all = { chain = ["nested", "three"] }
         ("cmake", "echo cmake $1; exit $EXIT_CODE"),
         ("bundle", "echo out-bundle; exit 1"),
         ("dart", "echo out-dart"),
+        ("node", "cat; echo; echo args $@; echo err >&2; exit $EXIT_CODE"),
+        // available, but it can't be started
+        ("bazel", "#!/no-such-interpreter"),
     ] {
         let path = dir.join("bin").join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{}\n", script)).unwrap();
+        let script = if script.starts_with("#!") { script.to_owned() } else { format!("#!/bin/sh\n{}\n", script) };
+        std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
@@ -193,19 +203,19 @@ fn test_s3_object_has_outputs_of_all_tasks() {
 
 #[test]
 fn test_s3_object_has_outputs_of_all_steps() {
-    for (task, exit_code, content) in [
-        ("all", "0", "out-one\nout-two\nout-three\n"),
+    for (runner, task, exit_code, content) in [
+        ("uvs", "all", "0", "out-one\nout-two\nout-three\n"),
         // stopped at the failed step
-        ("all", "3", "out-one\nout-two\n"),
+        ("uvs", "all", "3", "out-one\nout-two\n"),
         // configure, and then build
-        ("build", "0", "cmake -B\ncmake --build\n"),
-        ("build", "3", "cmake -B\n"),
+        ("cmake", "build", "0", "cmake -B\ncmake --build\n"),
+        ("cmake", "build", "3", "cmake -B\n"),
     ] {
         let (address, received) = start_server(handle_s3);
         let endpoint = format!("http://{}", address);
         let mut env_vars = s3_env_vars(&endpoint).to_vec();
         env_vars.push(("EXIT_CODE", exit_code));
-        let output = run_tk(&[task], &env_vars);
+        let output = run_tk(&["-r", runner, task], &env_vars);
         assert_eq!(output.status.code().unwrap().to_string(), exit_code, "{:?}", output);
         assert_eq!(
             *received.lock().unwrap(),
@@ -234,6 +244,58 @@ fn test_s3_object_has_outputs_of_all_managers() {
     );
 }
 
+/// The reason is at the end of the output, after outputs of the previous steps
+#[test]
+fn test_s3_object_has_reason_of_start_failures() {
+    for (args, name, output, command) in [
+        (vec!["--", "tk-no-such-command", "x"], "tk-no-such-command", "", r#""tk-no-such-command" "x""#),
+        (vec!["missing"], "missing", "", r#""tk-no-such-command""#),
+        (vec!["broken"], "broken", "out-one\n", r#""tk-no-such-command""#),
+        (vec!["vs-missing"], "vs-missing", "out-gen\n", r#""tk-no-such-command""#),
+        // of a package manager
+        (vec!["-r", "bazel", "test"], "test", "", r#""bazel" "test" "//...""#),
+    ] {
+        let (address, received) = start_server(handle_s3);
+        let endpoint = format!("http://{}", address);
+        let result = run_tk(&args, &s3_env_vars(&endpoint));
+        assert_eq!(result.status.code(), Some(1), "{:?}", result);
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 1, "{:?}: {:?}", args, result);
+        let prefix = format!("/bucket/id1 1 {}\n{}TK-100500: failed to run tasks: ", name, output);
+        assert!(received[0].starts_with(&prefix), "{:?}: {}", args, received[0]);
+        let reason = format!("{}: No such file or directory (os error 2)\n", command);
+        assert!(received[0].ends_with(&reason), "{:?}: {}", args, received[0]);
+    }
+}
+
+/// Tasks that are not found are never executed, and there is nothing to report
+#[test]
+fn test_no_message_if_task_is_not_found() {
+    let (address, received) = start_server(handle_nats);
+    let output = run_tk(&["a", "no-such-task"], &[("NATS_URL", &address)]);
+    assert_eq!(output.status.code(), Some(1), "{:?}", output);
+    assert!(received.lock().unwrap().is_empty(), "{:?}", received);
+}
+
+#[test]
+fn test_output_of_code_block_executed_by_stdin() {
+    for exit_code in ["0", "3"] {
+        let (address, received) = start_server(handle_s3);
+        let endpoint = format!("http://{}", address);
+        let mut env_vars = s3_env_vars(&endpoint).to_vec();
+        env_vars.push(("EXIT_CODE", exit_code));
+        let output = run_tk(&["js", "--name", "x"], &env_vars);
+        assert_eq!(output.status.code().unwrap().to_string(), exit_code, "{:?}", output);
+        assert_eq!(
+            *received.lock().unwrap(),
+            [format!("/bucket/id1 {} js\nconsole.log(1)\nargs - --name x\nerr\n", exit_code)]
+        );
+        // still printed by tk
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.ends_with("\nconsole.log(1)\nargs - --name x\n"), "{}", stdout);
+    }
+}
+
 #[test]
 fn test_outputs_of_steps_are_printed_once() {
     let output = run_tk(&["-v", "all"], &[("EXIT_CODE", "0")]);
@@ -252,6 +314,9 @@ fn test_nats_messages() {
         // tk called by the task doesn't report the same ID again
         (vec!["same-id"], vec!["id1 same-id 0"]),
         (vec!["other-id"], vec!["id2 a 0", "id1 other-id 0"]),
+        // failed to start, and the next task is not executed
+        (vec!["missing", "a"], vec!["id1 missing 1"]),
+        (vec!["--", "tk-no-such-command"], vec!["id1 tk-no-such-command 1"]),
     ] {
         let (address, received) = start_server(handle_nats);
         let output = run_tk(&args, &[("NATS_URL", &address)]);

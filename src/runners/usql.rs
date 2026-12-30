@@ -55,18 +55,19 @@ fn parse_tasks(queries_sql_text: &str) -> Vec<Task> {
     tasks
 }
 
+/// 环境变量 `DSN_URL` 优先，其次是 `queries.sql` 中的 `-- DSN_URL=`，空值视为没有设置
 fn get_dsn_url() -> Option<String> {
-    if let Ok(url) = env::var("DSN_URL") {
-        Some(url)
-    } else {
+    let dsn_url = env::var("DSN_URL").ok().filter(|url| !url.trim().is_empty());
+    dsn_url.or_else(|| {
         env::current_dir()
             .map(|dir| dir.join("queries.sql"))
             .and_then(std::fs::read_to_string)
             .ok()?
             .lines()
-            .find(|line| line.starts_with("-- DSN_URL="))
-            .map(|line| line[line.find('=').unwrap() + 1..].trim().to_string())
-    }
+            .find_map(|line| line.strip_prefix("-- DSN_URL="))
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty())
+    })
 }
 
 fn create_task(task_name: &str, sql_lines: &[&str]) -> Task {
@@ -240,11 +241,11 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let dsn_url = get_dsn_url();
-    if dsn_url.is_none() {
-        return Err(Report::new(KeeperError::TaskNotFound(task.to_string())));
-    }
-    let dns_url = dsn_url.unwrap();
+    let dsn_url = get_dsn_url().ok_or_else(|| {
+        let reason = "no database for queries.sql, please set the environment variable DSN_URL, \
+                      or add a line such as `-- DSN_URL=sqlite://demo.sqlite3` to queries.sql";
+        KeeperError::FailedToRunTasks(reason.to_owned())
+    })?;
     let tasks = list_tasks()?;
     let task = tasks
         .iter()
@@ -252,13 +253,13 @@ pub fn run_task(
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
     let sql = task.code_block.clone().unwrap();
     // 提取 SQL 中的 `:xx` 形式的所有参数，提示用户输入，然后进行替换
-    let sql = replace_sql_parameters(&sql, SqlSyntax::from_dsn(&dns_url))?;
+    let sql = replace_sql_parameters(&sql, SqlSyntax::from_dsn(&dsn_url))?;
     let mut args = vec![];
     args.extend(global_args);
     args.extend(task_args);
     args.push("-c");
     args.push(&sql);
-    args.push(&dns_url);
+    args.push(&dsn_url);
     run_command("usql", &args, verbose)
 }
 

@@ -70,7 +70,7 @@ fn is_stopped_by_user(err: &Report<KeeperError>) -> bool {
 fn describe_outdated_failure(manager: &str, err: &Report<KeeperError>) -> String {
     match err.current_context() {
         KeeperError::TaskFailed(_, code) => format!("[tk] {} from {} exited with code {}", OUTDATED, manager, code),
-        err => format!("[tk] {} from {}: {}", OUTDATED, manager, err),
+        _ => format!("[tk] {} from {}: {:#}", OUTDATED, manager, err),
     }
 }
 
@@ -141,9 +141,9 @@ pub fn run_runner_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
-    let command_output = runners::run_task(runner, task_name, task_args, global_args, verbose)?;
-    send_notification(&command_output, task_name, task_args);
-    command_output.ensure_success(task_name)
+    let result = runners::run_task(runner, task_name, task_args, global_args, verbose);
+    send_notification(&result, task_name, task_args);
+    result?.ensure_success(task_name)
 }
 
 /// List tasks of all runners, or only those of `cli_runner` if it's not empty.

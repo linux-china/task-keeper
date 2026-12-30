@@ -8,9 +8,9 @@ use std::ffi::OsString;
 use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use which::{which, which_in};
 
@@ -39,7 +39,8 @@ impl CommandOutput {
     }
 
     /// Run the next step of the same task if this one succeeds. The outputs are joined,
-    /// and the status is that of the last executed step.
+    /// and the status is that of the last executed step. If the next step can't be run,
+    /// the output of this one is attached to the error, see `describe_failure`.
     pub fn and_then(
         self,
         next_step: impl FnOnce() -> Result<CommandOutput, Report<KeeperError>>,
@@ -47,7 +48,10 @@ impl CommandOutput {
         if !self.status.success() {
             return Ok(self);
         }
-        let next = next_step()?;
+        let next = match next_step() {
+            Ok(next) => next,
+            Err(err) => return Err(err.attach_opaque(self)),
+        };
         let join = |first: Option<String>, second: Option<String>| match (first, second) {
             (Some(first), Some(second)) => Some(first + &second),
             (first, second) => first.or(second),
@@ -67,6 +71,20 @@ impl CommandOutput {
             Err(KeeperError::TaskFailed(task_name.to_string(), exit_code(&self.status)).into_report())
         }
     }
+}
+
+/// Stdout and stderr of a task that can't be run: outputs of the steps executed before the failure, which are
+/// attached to the error, and the error itself at the end of stderr.
+pub fn describe_failure(err: &Report<KeeperError>) -> (Option<String>, String) {
+    // the output attached last is the first frame, and it belongs to the outermost task, whose steps are executed first
+    let outputs: Vec<&CommandOutput> = err.frames().filter_map(|frame| frame.downcast_ref()).collect();
+    let stdout: String = outputs.iter().filter_map(|output| output.stdout.as_deref()).collect();
+    let mut stderr: String = outputs.iter().filter_map(|output| output.stderr.as_deref()).collect();
+    if !stderr.is_empty() && !stderr.ends_with('\n') {
+        stderr.push('\n');
+    }
+    stderr.push_str(&format!("{:#}\n", err));
+    ((!stdout.is_empty()).then_some(stdout), stderr)
 }
 
 /// Exit code of a finished process; on Unix, a process killed by a signal maps to 128 + signal.
@@ -266,6 +284,8 @@ pub fn run_command_line_with_args(
 
 /// Error for arguments that can't be passed to the task. They are never ignored.
 pub fn unsupported_args(args: &[&str], command_line: &str) -> Report<KeeperError> {
+    let args: Vec<String> = args.iter().map(|arg| redact_passwords(arg)).collect();
+    let command_line = redact_passwords(command_line);
     KeeperError::FailedToRunTasks(format!("arguments {:?} are not supported by '{}'", args, command_line))
         .into_report()
 }
@@ -348,7 +368,7 @@ fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperEr
     split_command_line(command_line)
         .filter(|parts| !parts.is_empty())
         .ok_or_else(|| {
-            KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", command_line))
+            KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", redact_passwords(command_line)))
                 .into_report()
         })
 }
@@ -370,7 +390,8 @@ fn run_parsed_command_line(
             "{}",
             format!(
                 "{} is not available to run '{}'",
-                command_name, command_line
+                command_name,
+                redact_passwords(command_line)
             )
             .bold()
             .red()
@@ -393,29 +414,24 @@ pub fn run_command_with_input(
         print_line(&format!("[tk] command line:  {}", command_line));
     }
     if is_command_available(command_name) {
+        if is_notification_enabled() {
+            return intercept_output(&mut command, Some(input));
+        }
         let _guard = RunningChildGuard::new();
+        let failure = || KeeperError::FailedToRunTasks(command_line.clone());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .spawn()
-            .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))?;
-        // stdin is closed after writing, and the process sees the end of input
-        let written = child
-            .stdin
-            .take()
-            .map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
+            .change_context_lazy(failure)?;
+        let written = write_input(&mut child, input);
         let output = child
             .wait_with_output()
             .map(CommandOutput::from)
-            .change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))?;
-        match written {
-            // the process exited or closed stdin before reading all input, and its exit code tells the result
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-                Err(e).change_context(KeeperError::FailedToRunTasks(format!("{:?}", command_name)))
-            }
-            _ => Ok(output),
-        }
+            .change_context_lazy(failure)?;
+        written.change_context_lazy(failure)?;
+        Ok(output)
     } else {
         println!(
             "{}",
@@ -427,6 +443,19 @@ pub fn run_command_with_input(
             .red()
         );
         Err(KeeperError::CommandNotFound(command_name.to_string()).into_report())
+    }
+}
+
+/// Write the input to stdin of the process and close it, so that the process sees the end of input.
+fn write_input(child: &mut Child, input: &str) -> io::Result<()> {
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
+    match written {
+        // the process exited or closed stdin before reading all input, and its exit code tells the result
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
     }
 }
 
@@ -458,7 +487,7 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
         print_line(&format!("[tk] command line:  {}", describe_command(&command)));
     }
     if is_notification_enabled() {
-        return intercept_output(&mut command);
+        return intercept_output(&mut command, None);
     }
     let _guard = RunningChildGuard::new();
     command
@@ -472,6 +501,7 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
 
 /// Working directory, program and arguments of the command, to be printed in logs and error messages.
 /// `{:?}` of `Command` is not used, because it prints values of environment variables, which may be secrets.
+/// Passwords of URLs in the arguments, such as the DSN for usql, are not printed either.
 fn describe_command(command: &Command) -> String {
     let mut text = String::new();
     if let Some(dir) = command.get_current_dir() {
@@ -479,9 +509,28 @@ fn describe_command(command: &Command) -> String {
     }
     text.push_str(&format!("{:?}", command.get_program()));
     for arg in command.get_args() {
-        text.push_str(&format!(" {:?}", arg));
+        text.push_str(&format!(" {:?}", redact_passwords(&arg.to_string_lossy())));
     }
     text
+}
+
+/// Replace passwords of URLs in an argument or a command line with `***`, e.g. `postgres://user:***@host/db`.
+/// The scheme can be followed by the user directly, such as `mysql:user:password@host/db`, which is valid for usql.
+fn redact_passwords(text: &str) -> String {
+    static PASSWORDS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            // `@` may be part of the user or the password, and the last one before the path separates the host
+            r"(://[^\s:/?#]*:)[^\s/?#]*@",
+            r#"((?:^|[\s'"=])[A-Za-z][A-Za-z0-9+]*:[^\s:/?#]+:)[^\s/?#]*@"#,
+            // `?password=xxx` in the query, or `;pwd=xxx` in a connection string
+            r"(?i)([?&;](?:password|passwd|pass|pwd)=)[^\s&;#]*",
+        ]
+        .map(|pattern| Regex::new(pattern).unwrap())
+    });
+    let [with_slashes, without_slashes, in_query] = &*PASSWORDS;
+    let text = with_slashes.replace_all(text, "${1}***@");
+    let text = without_slashes.replace_all(&text, "${1}***@");
+    in_query.replace_all(&text, "${1}***").into_owned()
 }
 
 /// Run command line by POSIX `sh -c` (`cmd /C` on Windows), never by `$SHELL`,
@@ -630,16 +679,19 @@ const MAX_PIPE_CAPACITY: usize = 1024 * 1024;
 
 /// Run the command, print its output as soon as it arrives, and collect the output for notification.
 /// It returns soon after the process exits, even if background processes started by it still hold the output.
-pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<KeeperError>> {
+/// The input is written to stdin of the process, which is inherited if there is no input.
+pub fn intercept_output(command: &mut Command, input: Option<&str>) -> Result<CommandOutput, Report<KeeperError>> {
     let _guard = RunningChildGuard::new();
     let mut child = command
-        .stdin(Stdio::inherit())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::inherit() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .change_context(KeeperError::FailedToRunTasks(describe_command(command)))?;
     let stdout = OutputCollector::start(child.stdout.take().unwrap(), unbuffered_stdout);
     let stderr = OutputCollector::start(child.stderr.take().unwrap(), io::stderr);
+    // the output is already being read, so the process is never blocked by it while the input is written
+    let written = input.map_or(Ok(()), |input| write_input(&mut child, input));
 
     let status = child.wait().unwrap();
     let deadline = Instant::now() + OUTPUT_GRACE_PERIOD;
@@ -656,6 +708,7 @@ pub fn intercept_output(command: &mut Command) -> Result<CommandOutput, Report<K
             "[tk] Warning:".bold().yellow()
         );
     }
+    written.change_context_lazy(|| KeeperError::FailedToRunTasks(describe_command(command)))?;
     let non_empty = |text: String| (!text.is_empty()).then_some(text);
     Ok(CommandOutput {
         status,
@@ -1135,6 +1188,62 @@ mod tests {
     }
 
     #[test]
+    fn test_describe_command_without_passwords() {
+        let mut command = Command::new("usql");
+        command.args(["-c", "select 1", "postgres://u:s3cret@h/db"]);
+        assert_eq!(describe_command(&command), r#""usql" "-c" "select 1" "postgres://u:***@h/db""#);
+    }
+
+    #[test]
+    fn test_redact_passwords() {
+        for (text, redacted) in [
+            ("postgres://u:s3cret@h:5432/db?sslmode=disable", "postgres://u:***@h:5432/db?sslmode=disable"),
+            ("redis://:s3cret@h", "redis://:***@h"),
+            ("jdbc:odbc+postgres://u:s3cret@h", "jdbc:odbc+postgres://u:***@h"),
+            // `@` and `:` in the user or the password
+            ("mysql://u@server:s3:c@ret@h/db", "mysql://u@server:***@h/db"),
+            ("mongodb://u:s3cret@h1:1,h2:2/db", "mongodb://u:***@h1:1,h2:2/db"),
+            // without `//`
+            ("mysql:u:s3cret@h/db", "mysql:u:***@h/db"),
+            ("DSN_URL=my:u:s3cret@h tk now", "DSN_URL=my:u:***@h tk now"),
+            // in a shell command line
+            (
+                "psql 'pg://u:s3cret@h/a' && psql \"pg://u:s3cret@h/b\" | tee a@b",
+                "psql 'pg://u:***@h/a' && psql \"pg://u:***@h/b\" | tee a@b",
+            ),
+            ("sqlserver://h?user=u&Password=s3cret&x=1", "sqlserver://h?user=u&Password=***&x=1"),
+            ("Server=h;Pwd=s3cret;Port=1", "Server=h;Pwd=***;Port=1"),
+        ] {
+            assert_eq!(redact_passwords(text), redacted);
+        }
+        for text in [
+            "",
+            "https://example.com:8080/@scope/a",
+            "ssh://git@github.com:22/a",
+            "git@github.com:a/b",
+            "sqlite3:demo.sqlite3",
+            "com.google.guava:guava:33.0@jar",
+            "npm:pkg@1.0",
+            "a::b@c",
+            "http://h/a?passwords=1",
+        ] {
+            assert_eq!(redact_passwords(text), text);
+        }
+    }
+
+    #[test]
+    fn test_errors_without_passwords() {
+        let url = "pg://u:s3cret@h/db";
+        for error in [
+            append_args(&format!("psql {} | cat", url), &["-c"]).unwrap_err(),
+            append_args("psql | cat", &[url]).unwrap_err(),
+            append_args(&format!("psql \"{}", url), &["-c"]).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("pg://u:***@h/db"), "{}", error);
+        }
+    }
+
+    #[test]
     fn test_forward_output_to_closed_console() {
         struct ClosedConsole;
         impl Write for ClosedConsole {
@@ -1220,18 +1329,43 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_and_then_stops_at_failure() {
-        let step = |script: &str| intercept_output(Command::new("sh").args(["-c", script]));
+        let step = |script: &str| intercept_output(Command::new("sh").args(["-c", script]), None);
         let output = step("echo 1").unwrap().and_then(|| step("echo 2; exit 3")).unwrap();
         let output = output.and_then(|| panic!("executed after the failed step")).unwrap();
         assert_eq!(exit_code(&output.status), 3);
         assert_eq!(output.stdout.as_deref(), Some("1\n2\n"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_describe_failure() {
+        let step = |script: &str| intercept_output(Command::new("sh").args(["-c", script]), None);
+        let missing = || run_command("tk-no-such-command", &[], false);
+        let error = r#"TK-100500: failed to run tasks: "tk-no-such-command": No such file or directory (os error 2)"#;
+        assert_eq!(describe_failure(&missing().err().unwrap()), (None, format!("{}\n", error)));
+        // outputs of the previous steps are kept in the execution order, even if tasks are nested
+        let nested = || step("echo 2; printf e2 >&2").unwrap().and_then(missing);
+        let err = step("echo 1; echo e1 >&2").unwrap().and_then(nested).err().unwrap();
+        assert_eq!(describe_failure(&err), (Some("1\n2\n".to_owned()), format!("e1\ne2\n{}\n", error)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_intercept_output_with_input() {
+        // both the input and the output are larger than the pipe buffer
+        let input = "hello\n".repeat(100_000);
+        let output = intercept_output(Command::new("sh").args(["-c", "tail -c 600000"]), Some(&input)).unwrap();
+        assert!(output.stdout.as_deref() == Some(&input));
+        // not read by the process
+        let output = intercept_output(Command::new("sh").args(["-c", "echo hi; exit 3"]), Some(&input)).unwrap();
+        assert_eq!((exit_code(&output.status), output.stdout.as_deref()), (3, Some("hi\n")));
+    }
+
     #[test]
     fn test_intercept_output() {
         let mut command = Command::new("java");
         command.args(["-version"]);
-        let output = intercept_output(&mut command).unwrap();
+        let output = intercept_output(&mut command, None).unwrap();
         println!("{}", output.stderr.unwrap())
     }
 }

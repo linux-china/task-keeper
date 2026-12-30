@@ -1,5 +1,7 @@
-use crate::command_utils::{exit_code, CommandOutput, SigpipeIgnoredGuard};
+use crate::command_utils::{describe_failure, exit_code, CommandOutput, SigpipeIgnoredGuard};
+use crate::errors::KeeperError;
 use anyhow::Context;
+use error_stack::Report;
 use minio::s3::builders::ObjectContent;
 use minio::s3::creds::StaticProvider;
 use minio::s3::http::BaseUrl;
@@ -65,24 +67,32 @@ pub fn is_notification_enabled() -> bool {
     TASK_ID.get().is_some()
 }
 
-/// Send the result of a finished task or command, if notifications are enabled.
-/// Failures are printed to stderr, and the exit code of tk is not affected.
+/// Send the result of a finished task or command, or the reason why it can't be run, if notifications are enabled.
+/// Failures of sending are printed to stderr, and the exit code of tk is not affected.
 pub fn send_notification(
-    command_output: &CommandOutput,
+    result: &Result<CommandOutput, Report<KeeperError>>,
     command_name: &str,
     command_args: &[&str],
 ) {
     let Some(task_id) = TASK_ID.get() else {
         return;
     };
+    let (status, stdout, stderr) = match result {
+        Ok(output) => (exit_code(&output.status), output.stdout.clone(), output.stderr.clone()),
+        Err(err) => {
+            let (stdout, stderr) = describe_failure(err);
+            // the exit code of tk for such a task
+            (1, stdout, Some(stderr))
+        }
+    };
     // Create a notification object
     let notification = Notification {
         task_id: task_id.clone(),
         command_name: command_name.to_string(),
         command_args: command_args.iter().map(|s| s.to_string()).collect(),
-        status: exit_code(&command_output.status),
-        stdout: command_output.stdout.clone(),
-        stderr: command_output.stderr.clone(),
+        status,
+        stdout,
+        stderr,
     };
     // a connection closed by the server is an error, and it should not terminate tk by SIGPIPE
     let _sigpipe = SigpipeIgnoredGuard::new();

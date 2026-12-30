@@ -3,6 +3,7 @@ use crate::command_utils::{
 };
 use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
+use crate::managers::warn_ignored_wrapper;
 use error_stack::{IntoReport, Report, ResultExt};
 use std::collections::HashMap;
 use std::io::Write;
@@ -23,7 +24,7 @@ pub fn is_available() -> bool {
 }
 
 pub fn is_command_available() -> bool {
-    which("./gradlew").is_ok() || which("gradle").is_ok()
+    which(get_gradle_command()).is_ok()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {
@@ -80,6 +81,7 @@ pub fn run_task(
     args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
+    warn_ignored_wrapper("gradlew");
     if let Some(command_line) = get_task_command_map().get(task) {
         if task == "update" || task == "outdated" {
             let script = include_bytes!("./gradle_scripts/init-versions.gradle");
@@ -199,6 +201,7 @@ fn skills_args(task_args: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Wrapper of the project, or `gradle` in PATH if there is no wrapper or it's not executable.
 pub fn get_gradle_command() -> &'static str {
     if cfg!(windows) {
         let wrapper_available = std::env::current_dir()
@@ -210,10 +213,7 @@ pub fn get_gradle_command() -> &'static str {
             "gradle.bat"
         }
     } else {
-        let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("gradlew").exists())
-            .unwrap_or(false);
-        if wrapper_available {
+        if which("./gradlew").is_ok() {
             "./gradlew"
         } else {
             "gradle"

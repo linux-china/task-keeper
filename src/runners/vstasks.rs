@@ -782,17 +782,22 @@ impl<'a> Execution<'a> {
         }
     }
 
-    /// Outputs of all tasks, with the exit status of the first failed one.
+    /// Outputs of all tasks, with the exit status of the first failed one. If it can't be run,
+    /// the outputs are attached to the error, see `describe_failure`.
     fn run(self) -> Result<CommandOutput, Report<KeeperError>> {
         self.run_task(self.plan.tasks.len() - 1);
-        let status = self.first_failure.into_inner().unwrap().transpose()?.unwrap_or_default();
         let outputs = self.outputs.into_inner().unwrap();
         let join = |parts: Vec<&str>| (!parts.is_empty()).then(|| parts.concat());
-        Ok(CommandOutput {
-            status,
+        let output = CommandOutput {
+            status: ExitStatus::default(),
             stdout: join(outputs.iter().filter_map(|output| output.stdout.as_deref()).collect()),
             stderr: join(outputs.iter().filter_map(|output| output.stderr.as_deref()).collect()),
-        })
+        };
+        match self.first_failure.into_inner().unwrap() {
+            Some(Err(err)) => Err(err.attach_opaque(output)),
+            Some(Ok(status)) => Ok(CommandOutput { status, ..output }),
+            None => Ok(output),
+        }
     }
 
     /// Run the task after its dependencies, and return whether all of them succeed.
@@ -846,7 +851,7 @@ impl<'a> Execution<'a> {
                 (Ok(status), format!("with exit code {}", exit_code(&status)))
             }
             Err(e) => {
-                let message = format!("to run: {}", e);
+                let message = format!("to run: {:#}", e);
                 (Err(e), message)
             }
         };

@@ -4,6 +4,8 @@ use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{IntoReport, Report};
 use std::collections::BTreeMap;
+use std::path::Path;
+use which::which;
 
 pub mod bazel;
 pub mod bld;
@@ -52,6 +54,21 @@ pub const MANAGERS: &'static [&'static str] = &[
     "bundle", "go", "swift", "bazel", "poetry", "pip", "pipenv", "uv", "lein", "rebar3",
     "mix", "dart", "zig", "xmake",
 ];
+
+/// Tell why the wrapper of the project, such as `gradlew`, is ignored: it has no execute permission, which is
+/// usual if it was committed on Windows. There is no such permission on Windows.
+pub fn get_wrapper_problem(wrapper: &str) -> Option<String> {
+    let path = format!("./{}", wrapper);
+    let ignored = cfg!(unix) && Path::new(&path).is_file() && which(&path).is_err();
+    ignored.then(|| format!("{} is ignored because it's not executable, please run `chmod +x {}`", path, wrapper))
+}
+
+/// The command in PATH may be another version, so the user should know that it's used instead of the wrapper.
+pub fn warn_ignored_wrapper(wrapper: &str) {
+    if let Some(problem) = get_wrapper_problem(wrapper) {
+        eprintln!("{} {}", "[tk] Warning:".bold().yellow(), problem);
+    }
+}
 
 pub fn get_available_managers() -> Vec<String> {
     let mut managers = Vec::new();
@@ -244,6 +261,7 @@ pub fn find_tasks(
                     .bold()
                     .red()
             );
+            warn_ignored_wrapper("mvnw");
         }
     }
     if gradle::is_available() {
@@ -256,6 +274,7 @@ pub fn find_tasks(
                     .bold()
                     .red()
             );
+            warn_ignored_wrapper("gradlew");
         }
     }
     if kotlin_toolchain::is_available() {
@@ -543,9 +562,9 @@ pub fn run_task(
     );
     // `tk test -run Foo` and `tk build -- --release`: both are arguments of the task's command
     let args = [task_args, global_args].concat();
-    let command_output = task(task_name, &args, verbose)?;
-    send_notification(&command_output, task_name, task_args);
-    command_output.ensure_success(task_name)
+    let result = task(task_name, &args, verbose);
+    send_notification(&result, task_name, task_args);
+    result?.ensure_success(task_name)
 }
 
 #[cfg(test)]

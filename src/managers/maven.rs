@@ -1,6 +1,7 @@
 use crate::command_utils::{CommandOutput, run_command_line_with_args};
 use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
+use crate::managers::warn_ignored_wrapper;
 use error_stack::{IntoReport, Report};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ pub fn is_available() -> bool {
 }
 
 pub fn is_command_available() -> bool {
-    which("mvn").is_ok() || which("./mvnw").is_ok()
+    which(get_mvn_command()).is_ok()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {
@@ -87,6 +88,7 @@ pub fn run_task(
     args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
+    warn_ignored_wrapper("mvnw");
     if let Some(command_line) = get_task_command_map().get(task) {
         if task == "skills" {
             let skills_args = skills_args(args);
@@ -117,6 +119,7 @@ fn skills_args(args: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Wrapper of the project, or `mvn` in PATH if there is no wrapper or it's not executable.
 pub fn get_mvn_command() -> &'static str {
     if cfg!(windows) {
         let wrapper_available = std::env::current_dir()
@@ -128,10 +131,7 @@ pub fn get_mvn_command() -> &'static str {
             "mvn.cmd"
         }
     } else {
-        let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("mvnw").exists())
-            .unwrap_or(false);
-        if wrapper_available { "./mvnw" } else { "mvn" }
+        if which("./mvnw").is_ok() { "./mvnw" } else { "mvn" }
     }
 }
 

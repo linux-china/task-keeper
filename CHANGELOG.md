@@ -7,6 +7,11 @@
 - Update to maven wrapper 3.4.0
 - Fix secrets leaked in logs: values of environment variables are no longer printed when a command fails to start, such as
   `task.sh` without execute permission, or by `--verbose`
+- Fix passwords leaked in logs: passwords of URLs are printed as `***`, such as `postgres://user:***@host/db` of usql
+- Display the cause if a command can't be started, such as `No such file or directory` or `Permission denied`
+- usql: ask for `DSN_URL` if it's not set, instead of `no tasks found`. Empty `DSN_URL` is the same as unset
+- Gradle and Maven: use `gradle` or `mvn` in PATH if `gradlew` or `mvnw` is not executable, with a warning to run
+  `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
@@ -41,6 +46,8 @@
   if they should run after `tk` exits
 - Notification: save outputs of all steps for uvs `chain`, `self-update` of Gradle, and `build` of CMake and Meson, instead
   of the last one only. A failure to configure CMake or Meson is reported too
+- Notification: a task or command that can't be started is reported too, with status 1 and the reason in `stderr`
+- Notification: save outputs of JavaScript, TypeScript and Java code blocks in README.md, which were missing
 - Notification: empty `TK_TASK_ID` is the same as unset
 - Fix outputs of uvs `chain` printed twice by `--verbose` with `TK_TASK_ID`
 - CMake: `tk build` configures the project if the build directory exists but isn't configured, such as after `tk install` or

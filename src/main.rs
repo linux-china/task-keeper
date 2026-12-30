@@ -178,15 +178,18 @@ fn main() {
         let argv = env::args().skip(1).collect::<Vec<String>>();
         if let Some(command_and_args) = get_direct_command(&matches, &argv) {
             // execute command line after double dash
-            match command_utils::run_command(command_and_args[0], &command_and_args[1..], verbose) {
+            let (command_name, command_args) = (command_and_args[0], &command_and_args[1..]);
+            let result = command_utils::run_command(command_name, command_args, verbose);
+            send_notification(&result, command_name, command_args);
+            match result {
                 Ok(output) => {
-                    send_notification(&output, command_and_args[0], &command_and_args[1..]);
                     if !output.status.success() {
                         std::process::exit(command_utils::exit_code(&output.status));
                     }
                 }
                 Err(err) => {
-                    eprintln!("{}", err.to_string());
+                    // with its causes, such as "Permission denied"
+                    eprintln!("{:#}", err);
                     std::process::exit(1);
                 }
             }
@@ -225,7 +228,7 @@ fn main() {
                     );
                     std::process::exit(*code);
                 }
-                eprintln!("{}", err.to_string());
+                eprintln!("{:#}", err);
                 std::process::exit(1);
             }
         }
@@ -648,8 +651,16 @@ fn diagnose() {
                 "Warning:".bold().yellow()
             );
         }
+        if let Some(problem) = managers::get_wrapper_problem("mvnw") {
+            problems_count += 1;
+            println!("{} {}", "Warning:".bold().yellow(), problem);
+        }
     }
     if managers::gradle::is_available() {
+        if let Some(problem) = managers::get_wrapper_problem("gradlew") {
+            problems_count += 1;
+            println!("{} {}", "Warning:".bold().yellow(), problem);
+        }
         if !managers::gradle::is_command_available() {
             problems_count += 1;
             println!(
