@@ -42,8 +42,8 @@ pub enum KeeperError {
     #[error("TK-205002: failed to parse .zed/tasks.json")]
     InvalidZedTasksJson,
 
-    #[error("TK-206001: failed to parse Makefile.toml")]
-    InvalidMakefileToml,
+    #[error("TK-206001: failed to parse {0}")]
+    InvalidMakefileToml(String),
 
     #[error("TK-206002: failed to parse Justfile")]
     InvalidJustfile,

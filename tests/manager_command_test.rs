@@ -314,6 +314,34 @@ fn test_bazel_targets() {
     }
 }
 
+/// `cargo make` refuses private tasks, and `clean` of an extended makefile should not be `cargo clean`.
+#[test]
+fn test_cargo_make() {
+    let dir = create_project(&["Cargo.toml"], &["cargo", "cargo-make"]);
+    let makefile = "extend = \"common.toml\"\n[tasks.hello]\n[tasks.setup]\nprivate = true\n[tasks.old]\ndisabled = true\n";
+    std::fs::write(dir.path().join("Makefile.toml"), makefile).unwrap();
+    std::fs::write(dir.path().join("common.toml"), "[tasks.clean]\ndescription = \"Clean all\"\n").unwrap();
+    let (code, stdout) = run_tk(dir.path(), &["--summary"]);
+    assert_eq!((code, stdout.split_whitespace().collect::<Vec<_>>()), (0, vec!["clean", "hello"]));
+    for (args, command) in [
+        (&["clean"][..], "cargo executed: make clean"),
+        // the reason is displayed by cargo-make
+        (&["setup"], "cargo executed: make setup"),
+        (&["setup", "--", "--allow-private"], "cargo executed: make --allow-private setup"),
+        (&["build"], "cargo executed: build"),
+    ] {
+        assert_executed(dir.path(), args, command);
+    }
+
+    // `clean` may be in the missing file
+    std::fs::remove_file(dir.path().join("common.toml")).unwrap();
+    let output = tk_command(dir.path(), &["clean"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stdout.contains("TK-206001: failed to parse common.toml: No such file or directory"), "{stdout}");
+    assert!(!stdout.contains("cargo executed"), "{stdout}");
+}
+
 /// `blood pkg fetch` fails without `package.lock`, which is in the root of the workspace for its members.
 #[test]
 fn test_blood_install() {

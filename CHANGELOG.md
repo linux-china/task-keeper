@@ -130,6 +130,10 @@
 - Bazel: if targets are given, only they are used, such as `tk test - //foo:bar`, instead of `bazel test //... //foo:bar`, which
   tested everything. So do `build` and `install`
 - Bazel: `tk deps` works on Windows, where single quotes of `'deps(//...)'` were passed to Bazel
+- cargo-make: private and disabled tasks are no longer listed. They can still be executed by name, but cargo-make refuses private
+  ones without `--allow-private`, such as `tk setup -- --allow-private`
+- cargo-make: list tasks of makefiles given by `extend`, instead of `no tasks found`. `tk clean` ran `cargo clean` if `clean` was
+  in such a file. If the file is missing, it's reported, because cargo-make can't run any task in this case
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
