@@ -18,8 +18,11 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
     task_command_map.insert("build".to_string(), "xmake build".to_string());
     task_command_map.insert("clean".to_string(), "xmake clean".to_string());
-    task_command_map.insert("install".to_string(), "xmake install".to_string());
-    task_command_map.insert("update".to_string(), "xmake require".to_string());
+    // `xmake install` copies build artifacts to the system, such as `/usr/local`
+    task_command_map.insert("install".to_string(), "xmake require".to_string());
+    // installed packages are kept without `--upgrade`, even if there are newer versions
+    task_command_map.insert("update".to_string(), "xmake require --upgrade".to_string());
+    // `xmake update` updates xmake itself, not packages
     task_command_map.insert("self-update".to_string(), "xmake update".to_string());
     task_command_map.insert("test".to_string(), "xmake test".to_string());
     task_command_map.insert("start".to_string(), "xmake run".to_string());

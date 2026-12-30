@@ -275,6 +275,13 @@ same `build_type` and `--output-folder` before `tk release`.
 Available. The build directory is the subdirectory configured by `meson setup`. If there are more, `builddir` is preferred, and
 then the first one by name. If there is none, `builddir` is configured first.
 
+### xmake
+
+Available. `tk install` installs packages of `add_requires` by `xmake require`, and `tk update` upgrades them by
+`xmake require --upgrade`. xmake asks for confirmation, so please use `tk install -y` without a terminal, such as in CI.
+
+Please run `xmake install` directly to install the build artifacts, `/usr/local` by default on Linux and macOS.
+
 ### Swift
 
 Available. Please install [swift-outdated](https://github.com/kiliankoe/swift-outdated) for `outdated` operation,

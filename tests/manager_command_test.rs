@@ -326,6 +326,26 @@ fn test_blood_install() {
     assert_member("pkg lock");
 }
 
+/// `xmake install` installs build artifacts to the system, and `xmake update` updates xmake itself.
+#[test]
+fn test_xmake_dependencies() {
+    let dir = create_project(&["xmake.lua"], &["xmake"]);
+    for (args, command) in [
+        (&["install"][..], "xmake executed: require"),
+        (&["install", "-y"], "xmake executed: require -y"),
+        (&["update"], "xmake executed: require --upgrade"),
+        (&["update", "-y"], "xmake executed: require --upgrade -y"),
+        (&["self-update"], "xmake executed: update"),
+    ] {
+        assert_executed(dir.path(), args, command);
+    }
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    for command in ["xmake require", "xmake require --upgrade", "xmake update"] {
+        assert!(stdout.contains(&format!("{command}\n")), "{command}: {stdout}");
+    }
+    assert!(!stdout.contains("xmake install"), "{stdout}");
+}
+
 #[test]
 fn test_requirements_with_uv() {
     // uv is used if it's possible, and pip is not necessary
