@@ -7,7 +7,7 @@ use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{Report, ResultExt};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -18,6 +18,7 @@ use std::{
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageJson {
+    #[serde(default, deserialize_with = "deserialize_npm_scripts")]
     pub scripts: Option<BTreeMap<String, String>>,
     /// (npm|pnpm|yarn)@\d+\.\d+\.\d+(-.+)?
     pub package_manager: Option<String>,
@@ -50,6 +51,20 @@ pub fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
         .and_then(|data| {
             serde_json::from_str::<ComposerJson>(&data).change_context(KeeperError::InvalidComposerJson)
         })
+}
+
+/// Scripts that are not strings are ignored like npm, such as `"//": ["comment"]`. So are `scripts` if it's not an object.
+fn deserialize_npm_scripts<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    let serde_json::Value::Object(scripts) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let scripts = scripts.into_iter().filter_map(|(name, script)| match script {
+        serde_json::Value::String(command) => Some((name, command)),
+        _ => None,
+    });
+    Ok(Some(scripts.collect()))
 }
 
 /// Files that tell the package manager if there is no `packageManager` in package.json, in order of precedence
@@ -252,6 +267,29 @@ mod tests {
         let found = find_node_package_manager_of(&dir, &read_package_json(&dir).unwrap_or_default());
         let found_dir = found.dir.strip_prefix(project.path()).unwrap();
         (found.command, found_dir.to_string_lossy().replace('\\', "/"))
+    }
+
+    #[test]
+    fn test_npm_scripts() {
+        let parse = |content: &str| {
+            let package_json: PackageJson = serde_json::from_str(content).unwrap();
+            assert_eq!(package_json.package_manager.as_deref(), Some("pnpm@9.0.0"), "{content}");
+            package_json.scripts.map(|scripts| scripts.into_iter().collect::<Vec<_>>())
+        };
+        let build = ("build".to_owned(), "vite build".to_owned());
+        for (scripts, expected) in [
+            (r#"{"build": "vite build"}"#, Some(vec![build.clone()])),
+            (r#"{"//": ["a", "b"], "x": null, "y": 1, "z": {"a": "b"}, "build": "vite build"}"#, Some(vec![build])),
+            (r#"{"//": []}"#, Some(vec![])),
+            ("{}", Some(vec![])),
+            ("null", None),
+            (r#"["build"]"#, None),
+            (r#""build""#, None),
+        ] {
+            assert_eq!(parse(&format!(r#"{{"scripts": {scripts}, "packageManager": "pnpm@9.0.0"}}"#)), expected, "{scripts}");
+        }
+        assert_eq!(parse(r#"{"packageManager": "pnpm@9.0.0"}"#), None);
+        assert!(serde_json::from_str::<PackageJson>(r#"{"scripts": {"build": }}"#).is_err());
     }
 
     #[test]
