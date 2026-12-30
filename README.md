@@ -158,7 +158,7 @@ then you can run `e mvn spring-boot:run` to run your project.
 ### Common tasks for all package managers:
 
 * init: create a project by manager `mvn archetype:generate`, `npm init`, `cargo new xxx` etc
-* install: install all dependencies `npm istall`, `dependency:resolve`
+* install: install all dependencies `npm install`, `dependency:resolve`
 * compile: compile source code, not available for some script languages
 * build: cargo: `tk build -- --release`, maven: `mvn -DskipTests clean package`, npm: `npm run build`
 * start: start project `go run .`
@@ -170,7 +170,6 @@ then you can run `e mvn spring-boot:run` to run your project.
   them fails, because npm, pnpm, Yarn 1, Bundler and Hex exit with 1 if there are outdated dependencies. The exit code of `tk` is
   that of the first failure
 * update: update outdated dependencies `go get -u ./...`
-* add dependency: `tk add dependency` or `tk -D add dependency` or `tk --runner=npm add dependency`
 
 **Attention**: if package manager's task name is in a task runner, and task keeper will not execute package manager's
 command. If tasks of a runner can't be listed, such as for a syntax error in `justfile`, `tk clean` fails instead of executing
