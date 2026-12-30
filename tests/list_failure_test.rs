@@ -69,7 +69,9 @@ fn test_reason_is_displayed() {
         (&[("Argcfile.sh", "")], "argc", "", "syntax error at line 2", 1, "syntax error at line 2"),
         (&[("nurfile", "")], "nur", "", "x Unclosed delimiter.", 1, "x Unclosed delimiter."),
         (&[("Makefile", MAKEFILE)], "make", MAKE_DATABASE, "Makefile:1: *** missing separator.", 2, "*** missing separator."),
-        (xtask, "cargo", "", "error: no such command: `xtask`", 101, "error: no such command: `xtask`"),
+        (xtask, "cargo", "", "error: could not compile `xtask`", 101, "error: could not compile `xtask`"),
+        // the alias is defined, but it's wrong
+        (xtask, "cargo", "", "error: no such command: `rnu`", 101, "error: no such command: `rnu`"),
         (xtask_go, "go", "", "undefined: foo", 1, "undefined: foo"),
     ];
     for (files, command, stdout, stderr, exit_code, reason) in cases {
@@ -215,6 +217,25 @@ fn test_package_managers_are_executed_if_a_runner_is_not_installed() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{output:?}");
     assert!(stdout.contains("ant(") && stdout.contains("cargo executed"), "{output:?}");
+}
+
+/// `xtask/` is not for `cargo xtask` if there is no such alias, so `cargo build` is not refused.
+#[test]
+fn test_xtask_without_alias() {
+    let dir = create_project(&[("Cargo.toml", ""), ("xtask/README.md", "")], "fake-bin/cargo", "", "", 0);
+    // the output of cargo, whose colors are enabled by `CARGO_TERM_COLOR=always`
+    let script = "#!/bin/sh\nif [ \"$2\" = xtask ]; then\n\
+        printf '\\033[1m\\033[91merror\\033[0m: no such command: `xtask`\\n\\nhelp: a command with a similar name exists: `test`\\n' >&2\n\
+        exit 101\nfi\necho \"cargo executed: $*\"\n";
+    std::fs::write(dir.path().join("fake-bin/cargo"), script).unwrap();
+    for task in ["build", "test"] {
+        let output = run_tk(dir.path(), &[task]);
+        let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains(&format!("cargo executed: {task}")) && !text.contains("xtask"), "{text}");
+    }
+    let text = list_tasks(dir.path());
+    assert!(!text.contains("xtask") && text.contains("procfile: Procfile"), "{text}");
 }
 
 /// README.md is a document: its encoding doesn't matter for package managers and other code blocks.

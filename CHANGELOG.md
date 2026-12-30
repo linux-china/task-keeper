@@ -93,6 +93,8 @@
   took them as its own, and failed with `The "--filter" option does not exist`
 - xtask for Rust and Go: options are no longer listed as tasks, such as `-h,` and `-V,` from the usage of clap. If the usage has
   sections of commands, such as `Commands:` of clap and `Available Commands:` of cobra, only they are parsed
+- xtask for Rust: fix package managers refused if the project has the directory `xtask`, but no alias for `cargo xtask`: `tk build`
+  failed with `tasks of xtask can't be listed`
 - bld and Kotlin Toolchain: directories named `bld` or `kotlin` are no longer detected as wrapper scripts, which failed with
   `bld command not available`
 - bld and Kotlin Toolchain: suggest `chmod +x bld` if the wrapper script is not executable, instead of

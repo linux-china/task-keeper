@@ -1,4 +1,4 @@
-use crate::command_utils::{list_tasks_from_usage, run_command, CommandOutput};
+use crate::command_utils::{capture_command_output, ensure_tasks_listed, run_command, strip_ansi_codes, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -11,7 +11,24 @@ pub fn is_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    list_tasks_from_usage("cargo", &["-q", "xtask", "--help"], |usage| parse_tasks(usage, "xtask"))
+    let args = ["-q", "xtask", "--help"];
+    let output = capture_command_output("cargo", &args)?;
+    let tasks = parse_tasks(&String::from_utf8_lossy(&output.stdout), "xtask");
+    if tasks.is_empty() && !is_xtask_undefined(&String::from_utf8_lossy(&output.stderr)) {
+        ensure_tasks_listed("cargo", &args, &output)?;
+    }
+    Ok(tasks)
+}
+
+/// Whether `cargo xtask` doesn't exist, so the directory `xtask` has no tasks for tk, and it's not a failure.
+///
+/// Only cargo knows it: the alias can be in `.cargo/config.toml` of any parent directory, `$CARGO_HOME/config.toml` or
+/// `CARGO_ALIAS_XTASK`, and `cargo-xtask` in PATH works without any alias.
+fn is_xtask_undefined(stderr: &str) -> bool {
+    // `subcommand` is from old versions of cargo
+    strip_ansi_codes(stderr)
+        .lines()
+        .any(|line| matches!(line.trim_end(), "error: no such command: `xtask`" | "error: no such subcommand: `xtask`"))
 }
 
 /// Parse tasks from the usage, one per line with indentation: `  build  Build it` or `  build - Build it`.
@@ -130,6 +147,18 @@ Flags:
 Use \"xtask [command] --help\" for more information about a command.
 ";
         assert_eq!(parse(usage), pairs(&[("dist", "Build the application"), ("help", "Help about any command")]));
+    }
+
+    #[test]
+    fn test_is_xtask_undefined() {
+        let help = "\n\nhelp: a command with a similar name exists: `test`\n";
+        assert!(is_xtask_undefined(&format!("error: no such command: `xtask`{help}")));
+        assert!(is_xtask_undefined(&format!("\x1b[1m\x1b[91merror\x1b[0m: no such command: `xtask`\r{help}")));
+        assert!(is_xtask_undefined("error: no such subcommand: `xtask`\n"));
+        // the alias is wrong, or the crate can't be compiled
+        assert!(!is_xtask_undefined("error: no such command: `rnu`\n"));
+        assert!(!is_xtask_undefined("error: could not compile `xtask` (bin \"xtask\") due to 1 previous error\n"));
+        assert!(!is_xtask_undefined(""));
     }
 
     #[test]

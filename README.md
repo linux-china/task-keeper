@@ -385,7 +385,8 @@ pub fun world() {
 
 ### xtask for Rust and Golang
 
-* cargo-xtask: https://github.com/linux-china/xtask-demo
+* cargo-xtask: https://github.com/linux-china/xtask-demo . The alias `xtask` is required, such as in `.cargo/config.toml`,
+  because tasks are executed by `cargo xtask`
 * go-xtask: https://github.com/linux-china/xtask-go-demo
 
 ### usql with  queries.sql
