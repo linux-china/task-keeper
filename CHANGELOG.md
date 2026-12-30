@@ -65,6 +65,11 @@
 - Gradle: add `start` for the `application` plugin, which runs `gradle run`
 - `tk -r just` without task names lists tasks of the given runner only, as `tk -r just --list`, instead of ignoring `-r` and
   loading all runners
+- npm: use pnpm, Yarn or Bun in packages of a monorepo, such as `packages/a`, if the root of the workspace or the Git repository
+  uses it, instead of `npm install`, which created `package-lock.json` and changed `node_modules` of the other one. Please
+  delete such a `package-lock.json` in the package, otherwise npm is still used
+- Poetry: `tk install` and `tk --doctor` find Poetry installed by `uv tool install poetry` even if `~/.local/bin` is not in
+  `PATH`, as for running scripts. If there is another one in `PATH`, `tk install` uses that of uv too, as scripts do
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them

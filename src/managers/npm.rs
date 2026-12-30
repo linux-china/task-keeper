@@ -1,5 +1,5 @@
 use crate::command_utils::{run_command_line_with_args, CommandOutput};
-use crate::common::{get_npm_command, parse_package_json};
+use crate::common::{find_node_package_manager, get_npm_command, parse_package_json, NodePackageManager};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -23,11 +23,7 @@ pub fn is_command_available() -> bool {
 
 pub fn get_task_command_map() -> HashMap<String, String> {
     let package_json = parse_package_json().unwrap_or_default();
-    let package_manager_raw = package_json
-        .package_manager
-        .clone()
-        .unwrap_or_default();
-    let package_manager = get_npm_command(&package_json);
+    let NodePackageManager { command: package_manager, declaration, dir } = find_node_package_manager(&package_json);
     let scripts = &package_json.scripts.unwrap_or_default();
     let mut task_command_map = HashMap::new();
     task_command_map.insert(
@@ -77,8 +73,8 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     task_command_map.insert("update".to_string(), format!("{} update", package_manager));
 
     if package_manager == "yarn" {
-        let yarn_lock = std::fs::read_to_string("yarn.lock").unwrap_or_default();
-        let major_version = get_yarn_major_version(&package_manager_raw, &yarn_lock);
+        let yarn_lock = std::fs::read_to_string(dir.join("yarn.lock")).unwrap_or_default();
+        let major_version = get_yarn_major_version(&declaration, &yarn_lock);
         if major_version < 2 {
             task_command_map.insert("update".to_string(), "yarn upgrade".to_string());
         } else {

@@ -1,16 +1,16 @@
-use crate::command_utils::{run_command_line_with_args, CommandOutput};
+use crate::command_utils::{run_command, CommandOutput};
 use crate::common::pyproject_toml_has_tool;
 use crate::errors::KeeperError;
+use crate::runners;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
-use which::which;
 
 pub fn is_available() -> bool {
     pyproject_toml_has_tool("poetry")
 }
 
 pub fn is_command_available() -> bool {
-    which("poetry").is_ok()
+    runners::poetry::is_command_available()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {
@@ -33,7 +33,9 @@ pub fn run_task(
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
     if let Some(command_line) = get_task_command_map().get(task) {
-        run_command_line_with_args(command_line, args, verbose)
+        // all commands start with `poetry`, which is replaced by the one of the runner
+        let command_args: Vec<&str> = command_line.split_whitespace().skip(1).collect();
+        run_command(&runners::poetry::poetry_command(), &[&command_args, args].concat(), verbose)
     } else {
         Err(KeeperError::ManagerTaskNotFound(
             task.to_owned(),

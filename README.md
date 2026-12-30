@@ -211,7 +211,8 @@ Available.
 Available
 
 * If `npm-check` command available, `npm-check -u` will be used as `outdated` task.
-* `yarn`, `pnpm`, `bun` support
+* `yarn`, `pnpm`, `bun` support: detected by `packageManager` of `package.json`, or the lock file. For a package of a monorepo,
+  they are looked up in parent directories until the root of the workspace or the Git repository, and the nearest one is used.
 
 ### Cargo
 
@@ -277,6 +278,8 @@ You can use `uv` to install these tools:
 - `uv tool install poethepoet`
 - `uv tool install poetry`
 - `uv tool install invoke`
+
+They are found in `~/.local/bin` even if it's not in `PATH`, and preferred to those in `PATH`.
 
 ### Lein
 

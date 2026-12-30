@@ -13,6 +13,12 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// `poetry` installed by uv, whose directory may not be in PATH, or the one in PATH.
+/// It's used by the package manager too, so that both run the same Poetry.
+pub fn poetry_command() -> String {
+    get_uv_tool_path("poetry").unwrap_or_else(|| "poetry".to_owned())
+}
+
 pub fn is_command_available() -> bool {
     get_uv_tool_path("poetry").is_some() || which("poetry").is_ok()
 }
@@ -50,9 +56,5 @@ pub fn run_task(
     args.push("run");
     args.push(task);
     args.extend(task_args);
-    if let Some(poetry) = get_uv_tool_path("poetry") {
-        run_command(&poetry, &args, verbose)
-    } else {
-        run_command("poetry", &args, verbose)
-    }
+    run_command(&poetry_command(), &args, verbose)
 }

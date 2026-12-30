@@ -301,3 +301,82 @@ fn test_requirements_with_pip() {
         assert!(stdout.contains("command not available for requirements.txt. uv("), "{stdout}");
     }
 }
+
+/// A package of a monorepo has no lock file, but `npm install` in it breaks `node_modules` of pnpm, for example.
+#[test]
+fn test_package_of_monorepo() {
+    let package_json = r#"{"scripts": {"build": "tsc", "hello": "echo hi"}}"#;
+    let berry_lock = "__metadata:\n  version: 8\n";
+    for (files, manager, update) in [
+        (&[("pnpm-workspace.yaml", "packages: ['packages/*']"), ("pnpm-lock.yaml", "")][..], "pnpm", "update"),
+        (&[("package.json", r#"{"workspaces": ["packages/*"]}"#), ("bun.lock", "")], "bun", "update"),
+        (&[("package.json", r#"{"workspaces": ["packages/*"]}"#), ("package-lock.json", "")], "npm", "update"),
+        // the version of Yarn is that of the root too
+        (&[("package.json", r#"{"workspaces": ["packages/*"]}"#), ("yarn.lock", "")], "yarn", "upgrade"),
+        (&[("package.json", r#"{"workspaces": ["packages/*"]}"#), ("yarn.lock", berry_lock)], "yarn", "up -R *"),
+        (&[(".git", "gitdir: x"), ("package.json", r#"{"packageManager": "yarn@4.9.2"}"#)], "yarn", "up -R *"),
+        // the lock file belongs to something else
+        (&[("yarn.lock", "")], "npm", "update"),
+    ] {
+        let dir = create_project(&[], &["npm", "pnpm", "yarn", "bun"]);
+        for (file, content) in files {
+            std::fs::write(dir.path().join(file), content).unwrap();
+        }
+        let package = dir.path().join("packages/a");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), package_json).unwrap();
+        let run_in_package = |args: &[&str]| {
+            let output = tk_command(dir.path(), args).current_dir(&package).output().unwrap();
+            assert!(output.status.success(), "{files:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for (args, command) in [
+            (&["install"][..], "install"),
+            (&["update"], update),
+            // by the task runner
+            (&["hello"], "run hello"),
+        ] {
+            let stdout = run_in_package(args);
+            assert!(stdout.ends_with(&format!("\n{manager} executed: {command}\n")), "{files:?}: {stdout}");
+        }
+        let stdout = run_in_package(&["--list"]);
+        assert!(stdout.contains(&format!("  {manager}: package.json")), "{files:?}: {stdout}");
+        assert!(stdout.contains(&format!("{manager} run build\n")), "{files:?}: {stdout}");
+    }
+}
+
+/// `uv tool install poetry` installs it to `~/.local/bin`, which may not be in PATH.
+#[test]
+fn test_poetry_installed_by_uv() {
+    let pyproject = "[tool.poetry]\nname = 'demo'\n[tool.poetry.scripts]\nserve = 'demo:main'\n";
+    for commands in [&[][..], &["poetry"]] {
+        let dir = create_project(&[], commands);
+        std::fs::write(dir.path().join("pyproject.toml"), pyproject).unwrap();
+        // the home directory may have spaces
+        let home = dir.path().join("my home");
+        let poetry = home.join(".local/bin/poetry");
+        std::fs::create_dir_all(poetry.parent().unwrap()).unwrap();
+        std::fs::write(&poetry, "#!/bin/sh\necho poetry of uv executed: \"$@\"\n").unwrap();
+        std::fs::set_permissions(&poetry, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (args, expected) in [
+            // both the task runner and the package manager use the same one
+            (&["serve"][..], "poetry of uv executed: run serve\n"),
+            (&["install"], "poetry of uv executed: install\n"),
+            (&["install", "--with", "a b"], "poetry of uv executed: install --with a b\n"),
+            (&["clean"], "poetry of uv executed: cache clear --all .\n"),
+            (&["--doctor"], "Success: no problems found, and you are a nice developer :)\n"),
+        ] {
+            let output = tk_command(dir.path(), args).env("HOME", &home).output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(output.status.success() && stdout.ends_with(expected), "{args:?}: {stdout}");
+        }
+    }
+    // not installed at all
+    let dir = create_project(&[], &[]);
+    std::fs::write(dir.path().join("pyproject.toml"), pyproject).unwrap();
+    for args in ["install", "--doctor"] {
+        let (code, stdout) = run_tk(dir.path(), &[args]);
+        assert_eq!(code, 1, "{stdout}");
+        assert!(stdout.contains("poetry(https://python-poetry.org/) command not available"), "{stdout}");
+    }
+}

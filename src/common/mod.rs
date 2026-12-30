@@ -8,7 +8,12 @@ use colored::Colorize;
 use error_stack::{Report, ResultExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, sync::Once};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Once,
+};
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -16,15 +21,16 @@ pub struct PackageJson {
     pub scripts: Option<BTreeMap<String, String>>,
     /// (npm|pnpm|yarn)@\d+\.\d+\.\d+(-.+)?
     pub package_manager: Option<String>,
+    /// patterns of packages, or an object with `packages`
+    pub workspaces: Option<serde_json::Value>,
 }
 
 pub fn parse_package_json() -> core::result::Result<PackageJson, Report<KeeperError>> {
-    let content = fs::read_to_string(
-        &std::env::current_dir()
-            .expect("Failed to get current directory")
-            .join("package.json"),
-    )
-    .unwrap_or_else(|_| "{}".to_owned()); // HACK: if file read fails, fallback to empty json
+    read_package_json(&std::env::current_dir().expect("Failed to get current directory"))
+}
+
+fn read_package_json(dir: &Path) -> core::result::Result<PackageJson, Report<KeeperError>> {
+    let content = fs::read_to_string(dir.join("package.json")).unwrap_or_else(|_| "{}".to_owned()); // HACK: if file read fails, fallback to empty json
 
     serde_json::from_str::<PackageJson>(&content).change_context(KeeperError::InvalidPackageJson)
 }
@@ -46,29 +52,79 @@ pub fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
         })
 }
 
+/// Files that tell the package manager if there is no `packageManager` in package.json, in order of precedence
+const NODE_PACKAGE_MANAGER_FILES: &[(&str, &str)] = &[
+    ("bun.lockb", "bun"),
+    ("bun.lock", "bun"),
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("package-lock.json", "npm"),
+    ("npm-shrinkwrap.json", "npm"),
+    // the lock file may not be generated yet
+    ("pnpm-workspace.yaml", "pnpm"),
+];
+
+/// Package manager of a Node.js project
+#[derive(Debug, Default, PartialEq)]
+pub struct NodePackageManager {
+    /// `npm`, `pnpm`, `yarn` or `bun`
+    pub command: &'static str,
+    /// `packageManager` of package.json, such as `yarn@4.9.2`, or empty if it's not declared
+    pub declaration: String,
+    /// Directory of that package.json, or of the lock file
+    pub dir: PathBuf,
+}
+
 pub fn get_npm_command(package_json: &PackageJson) -> &'static str {
-    if let Some(package_manager) = &package_json.package_manager {
-        return if package_manager.starts_with("yarn") {
-            "yarn"
-        } else if package_manager.starts_with("pnpm") {
-            "pnpm"
-        } else if package_manager.starts_with("bun") {
-            "bun"
-        } else {
-            "npm"
-        };
-    } else {
-        if let Ok(dir) = std::env::current_dir() {
-            if dir.join("bun.lockb").exists() || dir.join("bun.lock").exists() {
-                return "bun";
-            } else if dir.join("pnpm-lock.yaml").exists() {
-                return "pnpm";
-            } else if dir.join("yarn.lock").exists() {
-                return "yarn";
-            }
-        }
-    }
-    "npm"
+    find_node_package_manager(package_json).command
+}
+
+/// Package manager of the project in the current directory, whose package.json is given.
+pub fn find_node_package_manager(package_json: &PackageJson) -> NodePackageManager {
+    find_node_package_manager_of(&std::env::current_dir().unwrap_or_default(), package_json)
+}
+
+/// A package of a monorepo has neither `packageManager` nor a lock file, so they are looked up in parent directories
+/// until the root of the workspace or the Git repository. The nearest one is used, and `npm` if there is none.
+fn find_node_package_manager_of(dir: &Path, package_json: &PackageJson) -> NodePackageManager {
+    detect_node_package_manager(dir, package_json)
+        .or_else(|| {
+            // without the root, a lock file in a parent directory, such as `~/yarn.lock`, belongs to something else
+            let root = dir.ancestors().find(|dir| is_project_root(dir))?;
+            dir.ancestors()
+                .skip(1)
+                .take_while(|dir| dir.starts_with(root))
+                .find_map(|dir| detect_node_package_manager(dir, &read_package_json(dir).unwrap_or_default()))
+        })
+        .unwrap_or_else(|| NodePackageManager { command: "npm", dir: dir.to_owned(), ..Default::default() })
+}
+
+/// Package manager declared by files in the directory, without its parent directories
+fn detect_node_package_manager(dir: &Path, package_json: &PackageJson) -> Option<NodePackageManager> {
+    let command = match &package_json.package_manager {
+        Some(declaration) => ["yarn", "pnpm", "bun"]
+            .into_iter()
+            .find(|command| declaration.starts_with(command))
+            .unwrap_or("npm"),
+        None => NODE_PACKAGE_MANAGER_FILES.iter().find(|(file, _)| dir.join(file).exists())?.1,
+    };
+    Some(NodePackageManager {
+        command,
+        declaration: package_json.package_manager.clone().unwrap_or_default(),
+        dir: dir.to_owned(),
+    })
+}
+
+/// Whether it's the root of a workspace or a Git repository. `.git` is a file in worktrees and submodules.
+fn is_project_root(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        || dir.join("pnpm-workspace.yaml").exists()
+        || read_package_json(dir).is_ok_and(|package_json| match package_json.workspaces {
+            Some(serde_json::Value::Array(_)) => true,
+            // packages of Yarn 1 may have `nohoist` only
+            Some(workspaces) => workspaces.get("packages").is_some(),
+            None => false,
+        })
 }
 
 /// Parse tasks of an editor one by one, so that an invalid task doesn't affect the others.
@@ -138,6 +194,78 @@ fn has_tool(pyproject: &toml::Table, tool_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Create files, and detect the package manager in the directory. The result has the relative path of its directory.
+    fn detect_package_manager(files: &[(&str, &str)], dir: &str) -> (&'static str, String) {
+        let project = tempfile::tempdir().unwrap();
+        for (file, content) in files {
+            let path = project.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let dir = project.path().join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let found = find_node_package_manager_of(&dir, &read_package_json(&dir).unwrap_or_default());
+        let found_dir = found.dir.strip_prefix(project.path()).unwrap();
+        (found.command, found_dir.to_string_lossy().replace('\\', "/"))
+    }
+
+    #[test]
+    fn test_node_package_manager() {
+        for (files, command) in [
+            (&[][..], "npm"),
+            (&[("package.json", "{}")], "npm"),
+            (&[("package.json", "invalid"), ("yarn.lock", "")], "yarn"),
+            (&[("package.json", r#"{"packageManager": "pnpm@9.0.0"}"#)], "pnpm"),
+            (&[("package.json", r#"{"packageManager": "yarn@4.9.2"}"#)], "yarn"),
+            (&[("package.json", r#"{"packageManager": "bun@1.3.0"}"#)], "bun"),
+            (&[("package.json", r#"{"packageManager": "npm@11.0.0"}"#), ("yarn.lock", "")], "npm"),
+            (&[("bun.lockb", "")], "bun"),
+            (&[("bun.lock", ""), ("pnpm-lock.yaml", "")], "bun"),
+            (&[("pnpm-lock.yaml", ""), ("yarn.lock", "")], "pnpm"),
+            (&[("yarn.lock", ""), ("package-lock.json", "")], "yarn"),
+            (&[("package-lock.json", ""), ("pnpm-workspace.yaml", "")], "npm"),
+            (&[("npm-shrinkwrap.json", "")], "npm"),
+            (&[("pnpm-workspace.yaml", "")], "pnpm"),
+        ] {
+            assert_eq!(detect_package_manager(files, ""), (command, "".to_owned()), "{files:?}");
+        }
+    }
+
+    #[test]
+    fn test_node_package_manager_in_parent_directories() {
+        let workspaces = ("package.json", r#"{"workspaces": ["packages/*"]}"#);
+        let pnpm = ("package.json", r#"{"packageManager": "pnpm@9.0.0"}"#);
+        let member = ("packages/a/package.json", "{}");
+        for (files, command, dir) in [
+            // root of a workspace
+            (&[("pnpm-workspace.yaml", ""), ("pnpm-lock.yaml", ""), member][..], "pnpm", ""),
+            (&[("pnpm-workspace.yaml", ""), member], "pnpm", ""),
+            (&[workspaces, ("yarn.lock", ""), member], "yarn", ""),
+            (&[("package.json", r#"{"workspaces": {"packages": ["packages/*"]}}"#), ("bun.lock", ""), member], "bun", ""),
+            (&[("package.json", r#"{"workspaces": [], "packageManager": "yarn@4.9.2"}"#), member], "yarn", ""),
+            // root of a Git repository, or its worktree
+            (&[(".git/HEAD", ""), ("pnpm-lock.yaml", ""), member], "pnpm", ""),
+            (&[(".git", "gitdir: x"), pnpm, member], "pnpm", ""),
+            // the nearest one
+            (&[(".git/HEAD", ""), ("yarn.lock", ""), ("packages/pnpm-lock.yaml", ""), member], "pnpm", "packages"),
+            (&[(".git/HEAD", ""), pnpm, ("packages/a/package-lock.json", "")], "npm", "packages/a"),
+            (&[(".git/HEAD", ""), pnpm, ("packages/a/package.json", r#"{"packageManager": "npm@11.0.0"}"#)], "npm", "packages/a"),
+            // `workspaces` of the package isn't the root of a workspace
+            (
+                &[workspaces, ("yarn.lock", ""), ("packages/a/package.json", r#"{"workspaces": {"nohoist": ["x"]}}"#)],
+                "yarn",
+                "",
+            ),
+            // not beyond the root
+            (&[("yarn.lock", ""), ("packages/a/.git", "gitdir: x"), member], "npm", "packages/a"),
+            (&[(".git/HEAD", ""), pnpm, ("packages/package.json", r#"{"workspaces": ["*"]}"#), member], "npm", "packages/a"),
+            // no root at all
+            (&[("yarn.lock", ""), ("package.json", "{}"), member], "npm", "packages/a"),
+        ] {
+            assert_eq!(detect_package_manager(files, "packages/a"), (command, dir.to_owned()), "{files:?}");
+        }
+    }
 
     fn detect_tools(content: &str) -> Vec<&'static str> {
         let pyproject = toml::from_str(content).unwrap();
