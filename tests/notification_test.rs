@@ -389,6 +389,50 @@ fn test_large_output_is_truncated_for_nats() {
     assert!(objects[0].len() > 1400000 && objects[0].ends_with("end\nreason\n"), "{}", objects[0].len());
 }
 
+/// The output is still printed as it is, but passwords of URLs are not sent to the services
+#[test]
+fn test_passwords_are_not_sent() {
+    let url = "postgres://u:s3cret@h/db";
+    let script = r#"echo "out $1"; echo "err $1" >&2; exit 3"#;
+    let rake_task = format!("greet[{}]", url);
+    for (args, name, command_args) in [
+        (vec!["--", "sh", "-c", script, "sh", url], "sh", vec!["-c", script, "sh", "postgres://u:***@h/db"]),
+        // arguments of rake and jake are part of the task name
+        (vec!["-r", "rake", &rake_task], "greet[postgres://u:***@h/db]", vec![]),
+        // not started, and the reason has the command line
+        (vec!["--", "tk-no-such-command", url], "tk-no-such-command", vec!["postgres://u:***@h/db"]),
+    ] {
+        let (nats_address, messages) = start_server(handle_nats_json);
+        let (s3_address, objects) = start_server(handle_s3);
+        let endpoint = format!("http://{}", s3_address);
+        let mut env_vars = s3_env_vars(&endpoint).to_vec();
+        env_vars.push(("NATS_URL", &nats_address));
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = tk(dir.path(), &args, &env_vars);
+        std::fs::write(dir.path().join("Rakefile"), "").unwrap();
+        let rake = dir.path().join("bin/rake");
+        let list_or_run = format!("#!/bin/sh\n[ \"$1\" = -AT ] && echo 'rake greet[url]  # Greet' && exit\n{}\n", script);
+        std::fs::write(&rake, list_or_run).unwrap();
+        std::fs::set_permissions(&rake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = command.output().unwrap();
+
+        let (messages, objects) = (messages.lock().unwrap(), objects.lock().unwrap());
+        assert_eq!((messages.len(), objects.len()), (1, 1), "{:?}: {:?}", args, output);
+        assert!(!messages[0].contains("s3cret"), "{}", messages[0]);
+        assert!(!objects[0].contains("s3cret"), "{}", objects[0]);
+        let message: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+        assert_eq!(message["command_name"], name);
+        assert_eq!(message["command_args"], serde_json::json!(command_args));
+        assert!(message["stderr"].as_str().unwrap().contains("postgres://u:***@h/db"), "{}", messages[0]);
+        if output.status.code() == Some(3) {
+            assert!(message["stdout"].as_str().unwrap().contains("postgres://u:***@h/db"), "{}", messages[0]);
+            assert!(objects[0].starts_with(&format!("/bucket/id1 3 {}\nout ", name)), "{}", objects[0]);
+            assert!(String::from_utf8_lossy(&output.stdout).contains(url), "{:?}", output);
+            assert!(String::from_utf8_lossy(&output.stderr).contains(url), "{:?}", output);
+        }
+    }
+}
+
 #[test]
 fn test_failures_are_reported() {
     // nothing listens on the port after the listener is dropped

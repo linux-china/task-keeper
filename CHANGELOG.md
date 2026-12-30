@@ -8,7 +8,8 @@
 - Update to maven wrapper 3.4.0
 - Fix secrets leaked in logs: values of environment variables are no longer printed when a command fails to start, such as
   `task.sh` without execute permission, or by `--verbose`
-- Fix passwords leaked in logs: passwords of URLs are printed as `***`, such as `postgres://user:***@host/db` of usql
+- Fix passwords leaked in logs: passwords of URLs are printed as `***`, such as `postgres://user:***@host/db` of usql. So are
+  those in task names, such as `tk 'greet[postgres://user:password@host/db]'` of rake and jake
 - Display the cause if a command can't be started, such as `No such file or directory` or `Permission denied`
 - usql: ask for `DSN_URL` if it's not set, instead of `no tasks found`. Empty `DSN_URL` is the same as unset
 - Fix SQL injection of usql: `\` in values of parameters is escaped for databases with backslash escapes, such as MySQL,
@@ -156,6 +157,8 @@
 - Notification: save outputs of JavaScript, TypeScript and Java code blocks in README.md, which were missing
 - Notification: keep only the end of `stdout` and `stderr` if the message is larger than `max_payload` of the NATS server, 1 MB by
   default, instead of sending nothing. The new field `truncated` is `true` in this case. Outputs saved on S3 are still complete
+- Notification: fix passwords leaked to NATS and S3: passwords of URLs in task names, arguments and outputs are replaced with
+  `***`, such as `postgres://user:***@host/db`. The output in the terminal is not changed
 - Notification: empty `TK_TASK_ID` is the same as unset
 - Fix outputs of uvs `chain` printed twice by `--verbose` with `TK_TASK_ID`
 - uvs: support numbers and booleans in `env` of `[tool.rye.scripts]`, such as `env = { PORT = 8000 }`, instead of ignoring them.

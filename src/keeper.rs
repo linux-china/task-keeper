@@ -1,3 +1,4 @@
+use crate::command_utils::redact_passwords;
 use crate::common::notification::send_notification;
 use crate::common::parse_pyproject_toml;
 use crate::errors::KeeperError;
@@ -123,7 +124,8 @@ fn find_all_targets<'a>(
     for task_name in task_names {
         let targets = find_targets(cli_runner, task_name, runner_tasks)?;
         if targets.is_empty() {
-            missing_names.push(*task_name);
+            // it may be an argument without `-` before it, such as a URL
+            missing_names.push(redact_passwords(task_name));
         }
         all_targets.extend(targets.into_iter().map(|target| (*task_name, target)));
     }

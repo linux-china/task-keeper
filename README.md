@@ -523,6 +523,9 @@ Please set `TK_TASK_ID` for task unique name, and Task Keeper will send notifica
 including the command line after double dash, such as `tk -- npm run build`.
 If the task can't be started, such as a missing command, the status is 1 and the reason is in `stderr`.
 
+Passwords of URLs are replaced with `***` in arguments and outputs, such as `postgres://user:***@host/db`, but the output in
+your terminal is not changed. Other secrets, such as tokens or `--password xxx`, are not detected, so please don't print them.
+
 * NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject. One message for each task.
   If the message is larger than `max_payload` of the server, 1 MB by default, only the end of `stdout` and `stderr` is kept, and
   `truncated` is `true`.

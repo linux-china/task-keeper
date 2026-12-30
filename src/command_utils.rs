@@ -57,7 +57,7 @@ impl CommandOutput {
         if self.status.success() {
             Ok(())
         } else {
-            Err(KeeperError::TaskFailed(task_name.to_string(), exit_code(&self.status)).into_report())
+            Err(KeeperError::TaskFailed(redact_passwords(task_name), exit_code(&self.status)).into_report())
         }
     }
 }
@@ -547,17 +547,34 @@ pub fn describe_command(command: &Command) -> String {
 /// Replace passwords of URLs in an argument or a command line with `***`, e.g. `postgres://user:***@host/db`.
 /// The scheme can be followed by the user directly, such as `mysql:user:password@host/db`, which is valid for usql.
 pub fn redact_passwords(text: &str) -> String {
-    static PASSWORDS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
-        [
-            // `@` may be part of the user or the password, and the last one before the path separates the host
-            r"(://[^\s:/?#]*:)[^\s/?#]*@",
-            r#"((?:^|[\s'"=])[A-Za-z][A-Za-z0-9+]*:[^\s:/?#]+:)[^\s/?#]*@"#,
-            // `?password=xxx` in the query, or `;pwd=xxx` in a connection string
-            r"(?i)([?&;](?:password|passwd|pass|pwd)=)[^\s&;#]*",
-        ]
-        .map(|pattern| Regex::new(pattern).unwrap())
-    });
-    let [with_slashes, without_slashes, in_query] = &*PASSWORDS;
+    static PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| password_patterns(""));
+    replace_passwords(&PATTERNS, text)
+}
+
+/// Replace passwords of URLs in the output of a task, see `redact_passwords`.
+///
+/// `"` and escape codes of colors end a URL here. Otherwise `","email":"a` in `{"url":"https://h","email":"a@b"}` is
+/// taken as a password. `"` is not valid in URLs, but `redact_passwords` still accepts it to be on the safe side.
+pub fn redact_passwords_in_output(text: &str) -> String {
+    static PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| password_patterns(r#""\x1b"#));
+    replace_passwords(&PATTERNS, text)
+}
+
+/// Patterns of text before a password, which is the first group, and the password. `end` has characters that end a URL,
+/// in addition to whitespaces.
+fn password_patterns(end: &str) -> [Regex; 3] {
+    [
+        // `@` may be part of the user or the password, and the last one before the path separates the host
+        format!(r"(://[^\s:/?#{end}]*:)[^\s/?#{end}]*@"),
+        // `[` and `,` are before arguments of rake and jake, such as `greet[Bob,mysql:user:password@host/db]`
+        format!(r#"((?:^|[\s'"=\[,])[A-Za-z][A-Za-z0-9+]*:[^\s:/?#{end}]+:)[^\s/?#{end}]*@"#),
+        // `?password=xxx` in the query, or `;pwd=xxx` in a connection string
+        format!(r"(?i)([?&;](?:password|passwd|pass|pwd)=)[^\s&;#{end}]*"),
+    ]
+    .map(|pattern| Regex::new(&pattern).unwrap())
+}
+
+fn replace_passwords([with_slashes, without_slashes, in_query]: &[Regex; 3], text: &str) -> String {
     let text = with_slashes.replace_all(text, "${1}***@");
     let text = without_slashes.replace_all(&text, "${1}***@");
     in_query.replace_all(&text, "${1}***").into_owned()
@@ -1292,6 +1309,10 @@ mod tests {
             // without `//`
             ("mysql:u:s3cret@h/db", "mysql:u:***@h/db"),
             ("DSN_URL=my:u:s3cret@h tk now", "DSN_URL=my:u:***@h tk now"),
+            // in a task name
+            ("greet[pg://u:s3cret@h/db]", "greet[pg://u:***@h/db]"),
+            ("greet[my:u:s3cret@h]", "greet[my:u:***@h]"),
+            ("greet[Bob,my:u:s3cret@h/db]", "greet[Bob,my:u:***@h/db]"),
             // in a shell command line
             (
                 "psql 'pg://u:s3cret@h/a' && psql \"pg://u:s3cret@h/b\" | tee a@b",
@@ -1314,6 +1335,30 @@ mod tests {
             "http://h/a?passwords=1",
         ] {
             assert_eq!(redact_passwords(text), text);
+        }
+    }
+
+    #[test]
+    fn test_redact_passwords_in_output() {
+        for (text, redacted) in [
+            ("a\npg://u:s3cret@h/a\r\nmysql:u:s3cret@h/b\n", "a\npg://u:***@h/a\r\nmysql:u:***@h/b\n"),
+            // JSON without spaces
+            (
+                r#"{"a":"pg://u:s3c@ret@h","b":"my:u:s3cret@h","c":"http://h?pwd=s3cret","d":"a@b"}"#,
+                r#"{"a":"pg://u:***@h","b":"my:u:***@h","c":"http://h?pwd=***","d":"a@b"}"#,
+            ),
+            // the color is still reset
+            ("\x1b[1mcurl http://h?pwd=s3cret\x1b[0m\n", "\x1b[1mcurl http://h?pwd=***\x1b[0m\n"),
+        ] {
+            assert_eq!(redact_passwords_in_output(text), redacted);
+        }
+        for text in [
+            r#"{"url":"https://example.com","email":"a@b.com"}"#,
+            r#"{"url":"http://localhost:3000","email":"a@b.com"}"#,
+            r#"{"a":"b:c:d","e":"x@y"}"#,
+            "\x1b[36mhttp://localhost:3000\x1b[39m,a@b.com",
+        ] {
+            assert_eq!(redact_passwords_in_output(text), text);
         }
     }
 

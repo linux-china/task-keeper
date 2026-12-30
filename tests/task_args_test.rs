@@ -25,6 +25,37 @@ fn create_project(file: &str, content: &str) -> tempfile::TempDir {
     project
 }
 
+/// Task names may contain arguments, or be arguments by mistake
+#[test]
+fn test_passwords_in_task_names_are_not_printed() {
+    let project = create_project("Rakefile", "");
+    let rake = project.path().join("bin/rake");
+    let script = "#!/bin/sh\n[ \"$1\" = -AT ] && echo 'rake greet[url]  # Greet' && exit\nexit 3\n";
+    std::fs::write(&rake, script).unwrap();
+    std::fs::set_permissions(&rake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (url, redacted) in [
+        ("postgres://u:s3cret@h/db", "postgres://u:***@h/db"),
+        ("mysql:u:s3cret@h/db", "mysql:u:***@h/db"),
+    ] {
+        let task = format!("greet[Bob,{url}]");
+        let output = run(project.path(), "rake", &["-v", &task]);
+        assert_eq!(output.status.code(), Some(3), "{:?}", output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let task = format!("greet[Bob,{redacted}]");
+        assert_eq!(
+            stdout,
+            format!("[tk] execute {task} from rake\n[tk] command line:  \"rake\" \"{task}\"\n")
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr, format!("[tk] task {task} failed with exit code 3\n"));
+
+        // without `-` before the argument
+        let output = run(project.path(), "rake", &["greet", url]);
+        assert_eq!(output.status.code(), Some(1), "{:?}", output);
+        assert_eq!(String::from_utf8_lossy(&output.stderr), format!("[tk] no tasks found: {redacted}\n"));
+    }
+}
+
 fn run(project: &Path, runner: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tk"))
         .args(["-r", runner])

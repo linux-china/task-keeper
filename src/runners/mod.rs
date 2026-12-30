@@ -28,7 +28,7 @@ pub mod uv_scripts;
 pub mod usql;
 pub mod amberfile;
 
-use crate::command_utils::CommandOutput;
+use crate::command_utils::{CommandOutput, redact_passwords};
 use crate::common::tool::Tool;
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -141,7 +141,8 @@ pub fn run_task(
 ) -> Result<CommandOutput, Report<KeeperError>> {
     println!(
         "{}",
-        format!("[tk] execute {} from {}", task_name, runner)
+        // with arguments of rake and jake, such as `greet[Bob,Hi]`
+        format!("[tk] execute {} from {}", redact_passwords(task_name), runner)
             .bold()
             .blue()
     );

@@ -1,4 +1,6 @@
-use crate::command_utils::{describe_failure, exit_code, CommandOutput, SigpipeIgnoredGuard};
+use crate::command_utils::{
+    describe_failure, exit_code, redact_passwords, redact_passwords_in_output, CommandOutput, SigpipeIgnoredGuard,
+};
 use crate::errors::KeeperError;
 use anyhow::Context;
 use error_stack::Report;
@@ -71,6 +73,7 @@ pub fn is_notification_enabled() -> bool {
 
 /// Send the result of a finished task or command, or the reason why it can't be run, if notifications are enabled.
 /// Failures of sending are printed to stderr, and the exit code of tk is not affected.
+/// Passwords of URLs are replaced with `***`, as in logs, because other people may have access to the services.
 pub fn send_notification(
     result: &Result<CommandOutput, Report<KeeperError>>,
     command_name: &str,
@@ -80,17 +83,26 @@ pub fn send_notification(
         return;
     };
     let (status, stdout, stderr) = match result {
-        Ok(output) => (exit_code(&output.status), output.stdout.clone(), output.stderr.clone()),
+        Ok(output) => (
+            exit_code(&output.status),
+            output.stdout.as_deref().map(redact_passwords_in_output),
+            output.stderr.as_deref().map(redact_passwords_in_output),
+        ),
         Err(err) => {
             let (stdout, stderr) = describe_failure(err);
-            (err.current_context().exit_code(), stdout, Some(stderr))
+            (
+                err.current_context().exit_code(),
+                stdout.as_deref().map(redact_passwords_in_output),
+                Some(redact_passwords_in_output(&stderr)),
+            )
         }
     };
     // Create a notification object
     let notification = Notification {
         task_id: task_id.clone(),
-        command_name: command_name.to_string(),
-        command_args: command_args.iter().map(|s| s.to_string()).collect(),
+        // arguments may be part of the task name, such as `greet[Bob,Hi]` of rake and jake
+        command_name: redact_passwords(command_name),
+        command_args: command_args.iter().map(|arg| redact_passwords(arg)).collect(),
         status,
         stdout,
         stderr,
