@@ -51,6 +51,14 @@
   `post-install-cmd`, instead of all names with `pre-` or `post-`
 - Composer: pass options to scripts, such as `tk test --filter=Foo`, by `composer run-script test -- --filter=Foo`. Composer
   took them as its own, and failed with `The "--filter" option does not exist`
+- xtask for Rust and Go: options are no longer listed as tasks, such as `-h,` and `-V,` from the usage of clap. If the usage has
+  sections of commands, such as `Commands:` of clap and `Available Commands:` of cobra, only they are parsed
+- bld and Kotlin Toolchain: directories named `bld` or `kotlin` are no longer detected as wrapper scripts, which failed with
+  `bld command not available`
+- Gradle: `start` supports more ways to declare the plugins of Spring Boot and Quarkus, such as `id "…"`, `id('…')`,
+  `apply plugin: '…'` and `alias(libs.plugins.spring.boot)` of the version catalog, not only `id '…'` for Groovy and `id("…")`
+  for Kotlin. Plugins in comments are ignored
+- Gradle: add `start` for the `application` plugin, which runs `gradle run`
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them

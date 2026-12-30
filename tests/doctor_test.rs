@@ -110,6 +110,16 @@ fn test_missing_commands() {
     }
 }
 
+/// `bld` is a usual name of the build directory, and `kotlin` may be a directory of source code
+#[test]
+fn test_directories_are_not_wrappers() {
+    for (files, directory) in [(&[][..], "bld"), (&[], "bld.bat"), (&[("module.yaml", "")], "kotlin")] {
+        let dir = create_project(files);
+        std::fs::create_dir(dir.path().join(directory)).unwrap();
+        assert_eq!(diagnose(dir.path()), (0, vec![]), "{directory}");
+    }
+}
+
 /// The command is required by different files, but only one problem should be solved
 #[test]
 fn test_missing_command_is_counted_once() {

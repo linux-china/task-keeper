@@ -5,7 +5,8 @@ use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
 use crate::managers::warn_ignored_wrapper;
 use error_stack::{IntoReport, Report, ResultExt};
-use std::collections::HashMap;
+use regex::{Captures, Regex};
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use which::which;
 
@@ -233,38 +234,166 @@ pub fn get_gradle_build_file() -> &'static str {
 }
 
 fn get_start_command_line() -> Option<String> {
-    let build_gradle_file = get_gradle_build_file();
-    if std::env::current_dir()
-        .map(|dir| dir.join(build_gradle_file).exists())
-        .unwrap_or(false)
-    {
-        let gradle_build_code = std::env::current_dir()
-            .map(|dir| dir.join(build_gradle_file))
-            .and_then(std::fs::read_to_string)
-            .unwrap_or("".to_owned());
-        if (build_gradle_file == "build.gradle.kts"
-            && gradle_build_code.contains(r#"id("org.springframework.boot")"#))
-            || (build_gradle_file == "build.gradle"
-                && gradle_build_code.contains(r#"id 'org.springframework.boot'"#))
-        {
-            return Some(format!("{} bootRun", get_gradle_command()));
-        } else if (build_gradle_file == "build.gradle.kts"
-            && gradle_build_code.contains(r#"id("io.quarkus")"#))
-            || (build_gradle_file == "build.gradle"
-                && gradle_build_code.contains(r#"id 'io.quarkus'"#))
-        {
-            return Some(format!(
-                "{} --console=plain quarkusDev",
-                get_gradle_command()
-            ));
+    let dir = std::env::current_dir().ok()?;
+    let build_file = get_gradle_build_file();
+    let build_code = std::fs::read_to_string(dir.join(build_file)).ok()?;
+    // the version catalog is in the root project, which may be a parent directory
+    let version_catalog = dir
+        .ancestors()
+        .find_map(|dir| std::fs::read_to_string(dir.join("gradle/libs.versions.toml")).ok())
+        .unwrap_or_default();
+    let plugins = get_plugins(&build_code, build_file.ends_with(".kts"), &version_catalog);
+    get_start_task(&plugins).map(|task| format!("{} {}", get_gradle_command(), task))
+}
+
+/// Spring Boot and Quarkus are first, because they are also used together with the `application` plugin.
+fn get_start_task(plugins: &HashSet<String>) -> Option<&'static str> {
+    [
+        ("org.springframework.boot", "bootRun"),
+        ("io.quarkus", "--console=plain quarkusDev"),
+        ("application", "run"),
+    ]
+    .into_iter()
+    .find(|(plugin, _)| plugins.contains(*plugin))
+    .map(|(_, task)| task)
+}
+
+/// Ids of plugins in the build file:
+///
+/// - `id 'x'`, `id "x"`, `id('x')` and `id("x")`
+/// - `apply plugin: 'x'` and `apply(plugin = "x")`
+/// - `alias(libs.plugins.x)`, whose id is in the version catalog
+/// - `application` without quotes, which is only for Kotlin DSL
+fn get_plugins(build_code: &str, is_kotlin: bool, version_catalog: &str) -> HashSet<String> {
+    let build_code = remove_comments(build_code);
+    let find_all = |pattern: &str| -> Vec<String> {
+        let regex = Regex::new(pattern).unwrap();
+        regex.captures_iter(&build_code).map(|captures| captures[1].to_owned()).collect()
+    };
+    let mut plugins: HashSet<String> =
+        find_all(r#"\b(?:id\s*\(?|plugin\s*[:=])\s*["']([^"'\n]+)["']"#).into_iter().collect();
+    let aliases = find_all(r"\balias\s*\(?\s*libs\.plugins\.([\w.]+)");
+    if !aliases.is_empty() {
+        let catalog_plugins = get_catalog_plugins(version_catalog);
+        plugins.extend(aliases.iter().filter_map(|alias| catalog_plugins.get(alias).cloned()));
+    }
+    if is_kotlin {
+        let is_application = |block: &String| {
+            block.split(|c: char| c.is_whitespace() || c == ';').any(|word| word.trim_matches('`') == "application")
+        };
+        if find_all(r"\bplugins\s*\{([^}]*)\}").iter().any(is_application) {
+            plugins.insert("application".to_owned());
         }
     }
-    None
+    plugins
+}
+
+/// Remove comments, but not `//` and `/*` in strings, such as `"https://repo.example.com"` and `'**/*.java'`.
+fn remove_comments(build_code: &str) -> String {
+    let regex = Regex::new(r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*(?s:.*?)\*/"#).unwrap();
+    regex
+        .replace_all(build_code, |captures: &Captures| {
+            captures.get(1).map_or(" ", |string| string.as_str()).to_owned()
+        })
+        .into_owned()
+}
+
+/// Plugins of `gradle/libs.versions.toml`: the name in build files, such as `spring.boot` for `spring-boot`, and the id
+fn get_catalog_plugins(version_catalog: &str) -> HashMap<String, String> {
+    let catalog: toml::Table = toml::from_str(version_catalog).unwrap_or_default();
+    let Some(plugins) = catalog.get("plugins").and_then(|plugins| plugins.as_table()) else {
+        return HashMap::new();
+    };
+    plugins
+        .iter()
+        .filter_map(|(alias, plugin)| {
+            let id = match plugin {
+                // `<id>:<version>`
+                toml::Value::String(plugin) => plugin.split(':').next(),
+                _ => plugin.get("id").and_then(|id| id.as_str()),
+            };
+            id.map(|id| (alias.replace(['-', '_'], "."), id.to_owned()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_get_start_task() {
+        const CATALOG: &str = r#"
+            [versions]
+            boot = "4.0.1"
+            [plugins]
+            spring-boot = { id = "org.springframework.boot", version.ref = "boot" }
+            boot = "org.springframework.boot:4.0.1"
+            my_quarkus = { id = "io.quarkus", version = "3.30.0" }
+            graal = { id = "org.graalvm.buildtools.native", version = "0.11.0" }
+        "#;
+        let start_task = |code: &str, is_kotlin: bool| get_start_task(&get_plugins(code, is_kotlin, CATALOG));
+        for (plugin, task) in [
+            ("org.springframework.boot", "bootRun"),
+            ("io.quarkus", "--console=plain quarkusDev"),
+            ("application", "run"),
+        ] {
+            // both Groovy and Kotlin
+            for is_kotlin in [false, true] {
+                for code in [
+                    format!("plugins {{\n    id(\"{plugin}\") version \"1.0\"\n}}\n"),
+                    format!("plugins {{ java; id( \"{plugin}\" ) }}"),
+                ] {
+                    assert_eq!(start_task(&code, is_kotlin), Some(task), "{code}");
+                }
+            }
+            for code in [
+                format!("plugins {{\n    id '{plugin}' version '1.0' apply false\n}}\n"),
+                format!("plugins {{\n    id \"{plugin}\"\n}}\n"),
+                format!("plugins {{\n    id('{plugin}')\n}}\n"),
+                format!("apply plugin: '{plugin}'\n"),
+                format!("apply(plugin: \"{plugin}\")\n"),
+            ] {
+                assert_eq!(start_task(&code, false), Some(task), "{code}");
+            }
+            assert_eq!(start_task(&format!("apply(plugin = \"{plugin}\")\n"), true), Some(task));
+        }
+        // version catalog
+        for (alias, task) in [
+            ("spring.boot", Some("bootRun")),
+            ("boot", Some("bootRun")),
+            ("my.quarkus", Some("--console=plain quarkusDev")),
+            ("graal", None),
+            ("unknown", None),
+        ] {
+            for is_kotlin in [false, true] {
+                let code = format!("plugins {{\n    alias(libs.plugins.{alias}) apply false\n}}\n");
+                assert_eq!(start_task(&code, is_kotlin), task, "{code}");
+            }
+            assert_eq!(start_task(&format!("plugins {{ alias libs.plugins.{alias} }}"), false), task, "{alias}");
+        }
+        // `application` without quotes
+        for code in ["plugins {\n    java\n    application\n}", "plugins { `application`; java }"] {
+            assert_eq!(start_task(code, true), Some("run"), "{code}");
+        }
+        // Spring Boot and Quarkus are preferred
+        assert_eq!(start_task("plugins {\n application\n id(\"org.springframework.boot\")\n}", true), Some("bootRun"));
+        for code in [
+            "",
+            "plugins {\n    java\n}\napplication {\n    mainClass = \"App\"\n}\n",
+            "plugins {\n    id(\"com.android.application\")\n    id(\"org.springframework.boot.aot\")\n}\n",
+            "plugins {\n    java // application\n    // id(\"io.quarkus\")\n    /* application\n */\n}\n",
+            "dependencies {\n    implementation(\"org.springframework.boot:spring-boot:4.0.1\")\n}\n",
+        ] {
+            assert_eq!(start_task(code, true), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn test_remove_comments() {
+        let code = "url 'https://a.b' // x\ninclude '**/*.java' /* y\n */ id \"a\\\"//b\"\n/** z */ id 'c'";
+        assert_eq!(remove_comments(code), "url 'https://a.b'  \ninclude '**/*.java'   id \"a\\\"//b\"\n  id 'c'");
+    }
 
     #[test]
     fn test_skills_args() {

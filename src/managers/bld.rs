@@ -4,9 +4,10 @@ use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
 use which::which;
 
+/// `bld` is also a usual name of the build directory.
 pub fn is_available() -> bool {
     std::env::current_dir()
-        .map(|dir| dir.join("bld").exists() || dir.join("bld.bat").exists())
+        .map(|dir| dir.join("bld").is_file() || dir.join("bld.bat").is_file())
         .unwrap_or(false)
 }
 
@@ -59,7 +60,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
 fn get_bld_command() -> &'static str {
     if cfg!(windows) {
         let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("bld.bat").exists())
+            .map(|dir| dir.join("bld.bat").is_file())
             .unwrap_or(false);
         if wrapper_available {
             ".\\bld.bat"
@@ -68,7 +69,7 @@ fn get_bld_command() -> &'static str {
         }
     } else {
         let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("bld").exists())
+            .map(|dir| dir.join("bld").is_file())
             .unwrap_or(false);
         if wrapper_available { "./bld" } else { "bld" }
     }

@@ -186,6 +186,8 @@ Available
 
 Available.
 
+- `start`: available if the build file has the plugin of Spring Boot(`bootRun`), Quarkus(`quarkusDev`) or `application`(`run`).
+  Aliases, such as `alias(libs.plugins.spring.boot)`, are looked up in `gradle/libs.versions.toml`
 - `sbom`: generated CycloneDX files under `build/reports/cyclonedx-direct`
 
 ### Sbt

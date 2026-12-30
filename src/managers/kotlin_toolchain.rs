@@ -4,10 +4,11 @@ use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
 
+/// `kotlin` may also be a directory of source code.
 pub fn is_available() -> bool {
     std::env::current_dir()
         .map(|dir| {
-            dir.join("kotlin").exists()
+            dir.join("kotlin").is_file()
                 && (dir.join("module.yaml").exists() || dir.join("project.yaml").exists())
         })
         .unwrap_or(false)
@@ -15,7 +16,7 @@ pub fn is_available() -> bool {
 
 pub fn is_command_available() -> bool {
     std::env::current_dir()
-        .map(|dir| dir.join("kotlin").exists())
+        .map(|dir| dir.join("kotlin").is_file())
         .unwrap_or(false)
 }
 
@@ -65,7 +66,7 @@ pub fn run_task(
 fn get_kotlin_command() -> &'static str {
     if cfg!(windows) {
         let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("kotlin.bat").exists())
+            .map(|dir| dir.join("kotlin.bat").is_file())
             .unwrap_or(false);
         if wrapper_available {
             ".\\kotlin.bat"
@@ -74,7 +75,7 @@ fn get_kotlin_command() -> &'static str {
         }
     } else {
         let wrapper_available = std::env::current_dir()
-            .map(|dir| dir.join("kotlin").exists())
+            .map(|dir| dir.join("kotlin").is_file())
             .unwrap_or(false);
         if wrapper_available {
             "./kotlin"

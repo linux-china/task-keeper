@@ -20,18 +20,22 @@ fn create_project(files: &[&str], commands: &[&str]) -> tempfile::TempDir {
     dir
 }
 
-/// Run tk, and return its exit code and stdout.
-fn run_tk(dir: &Path, args: &[&str]) -> (i32, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+fn tk_command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+    command
         .args(args)
         .current_dir(dir)
         .env("HOME", dir)
         // no other directories, which may have the real commands
         .env("PATH", dir.join("fake-bin"))
         .env_remove("TK_TASK_ID")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .stdin(Stdio::null());
+    command
+}
+
+/// Run tk, and return its exit code and stdout.
+fn run_tk(dir: &Path, args: &[&str]) -> (i32, String) {
+    let output = tk_command(dir, args).output().unwrap();
     (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
 }
 
@@ -136,6 +140,50 @@ fn test_composer_start_of_frameworks() {
         std::fs::write(dir.path().join("composer.json"), "{}").unwrap();
         assert_executed(dir.path(), &["start"], command);
     }
+}
+
+/// `bld` and `kotlin` are wrapper scripts, not directories.
+#[test]
+fn test_directories_are_not_wrappers() {
+    let dir = create_project(&["go.mod", "main.go", "module.yaml"], &["go"]);
+    for directory in ["bld", "kotlin"] {
+        std::fs::create_dir(dir.path().join(directory)).unwrap();
+    }
+    let (code, stdout) = run_tk(dir.path(), &["build"]);
+    assert_eq!((code, stdout.as_str()), (0, "[tk] execute build from go\ngo executed: build\n"));
+    // scripts are still detected
+    for (script, command) in [("bld", "bld executed: jar"), ("kotlin", "kotlin executed: package")] {
+        let dir = create_project(&["module.yaml"], &[script]);
+        std::fs::rename(dir.path().join("fake-bin").join(script), dir.path().join(script)).unwrap();
+        assert_executed(dir.path(), &["build"], command);
+    }
+}
+
+#[test]
+fn test_gradle_start() {
+    for (file, code, command) in [
+        ("build.gradle", "plugins { id \"org.springframework.boot\" version \"4.0.1\" }", "bootRun"),
+        ("build.gradle", "plugins { id('io.quarkus') }", "--console=plain quarkusDev"),
+        ("build.gradle.kts", "plugins {\n    application\n}", "run"),
+        ("build.gradle.kts", "plugins {\n    alias(libs.plugins.spring.boot)\n}", "bootRun"),
+        ("sub/build.gradle", "plugins {\n    alias(libs.plugins.spring.boot)\n}", "bootRun"),
+    ] {
+        let dir = create_project(&[], &["gradle"]);
+        for directory in ["gradle", "sub"] {
+            std::fs::create_dir(dir.path().join(directory)).unwrap();
+        }
+        let catalog = "[plugins]\nspring-boot = { id = \"org.springframework.boot\", version = \"4.0.1\" }\n";
+        std::fs::write(dir.path().join("gradle/libs.versions.toml"), catalog).unwrap();
+        let build_file = dir.path().join(file);
+        std::fs::write(&build_file, code).unwrap();
+        let output = tk_command(dir.path(), &["start"]).current_dir(build_file.parent().unwrap()).output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, format!("[tk] execute start from gradle\ngradle executed: {command}\n"), "{file}: {code}");
+    }
+    let dir = create_project(&[], &["gradle"]);
+    std::fs::write(dir.path().join("build.gradle"), "plugins { id 'java' }").unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    assert!(stdout.contains("gradle: build.gradle - ") && !stdout.contains("start"), "{stdout}");
 }
 
 #[test]
