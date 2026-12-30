@@ -1,4 +1,4 @@
-//! `gradlew` and `mvnw` without execute permission
+//! `gradlew`, `mvnw`, `bld` and `kotlin` without execute permission
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -102,5 +102,46 @@ fn test_no_command_available() {
         let (_, stdout, _) = run_tk(dir.path(), &["--doctor"]);
         assert!(stdout.contains("command not available"), "{stdout}");
         assert!(stdout.contains(&problem(wrapper)), "{stdout}");
+    }
+}
+
+/// `bld` and `kotlin` in PATH are other programs, so they are not used instead of the wrapper.
+#[test]
+fn test_required_wrapper_without_execute_permission() {
+    for (build_file, manager, command) in [("bld.bat", "bld", "jar"), ("module.yaml", "kotlin", "package")] {
+        let project = (build_file, manager, manager, manager);
+        let problem = format!("./{manager} is not executable, please run `chmod +x {manager}`");
+        let dir = create_project(project, Some(0o644), true);
+        // only the script for Unix is required
+        std::fs::set_permissions(dir.path().join(build_file), std::fs::Permissions::from_mode(0o755)).unwrap();
+        for args in [&["build"][..], &["-r", manager, "build"]] {
+            let (code, stdout, stderr) = run_tk(dir.path(), args);
+            assert_eq!(code, 1, "{stdout}");
+            assert!(stdout.starts_with(&format!("[tk] {problem}\n")), "{stdout}");
+            for output in [&stdout, &stderr] {
+                assert!(!output.contains("command not") && !output.contains("executed"), "{output}");
+            }
+        }
+        // it's a single problem
+        let (code, stdout, _) = run_tk(dir.path(), &["--doctor"]);
+        assert_eq!((code, stdout), (1, format!("Warning: {problem}\nWarning: 1 problems found!\n")));
+
+        // other package managers are still available
+        std::fs::write(dir.path().join("pom.xml"), "").unwrap();
+        write_script(&dir.path().join("fake-bin/mvn"), "echo mvn executed: $@", 0o755);
+        let (code, stdout, _) = run_tk(dir.path(), &["build"]);
+        assert_eq!(code, 0, "{stdout}");
+        assert!(stdout.starts_with(&format!("[tk] {problem}\n")), "{stdout}");
+        assert!(stdout.ends_with("\nmvn executed: -DskipTests package\n"), "{stdout}");
+        std::fs::remove_file(dir.path().join("pom.xml")).unwrap();
+
+        // fixed by the suggested command
+        let status = Command::new("chmod").args(["+x", manager]).current_dir(dir.path()).status().unwrap();
+        assert!(status.success());
+        let (code, stdout, stderr) = run_tk(dir.path(), &["build"]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+        assert_eq!(stdout, format!("[tk] execute build from {manager}\n{manager} executed: {command}\n"));
+        let (code, stdout, _) = run_tk(dir.path(), &["--doctor"]);
+        assert_eq!(code, 0, "{stdout}");
     }
 }

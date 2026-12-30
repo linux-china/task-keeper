@@ -62,6 +62,8 @@
   sections of commands, such as `Commands:` of clap and `Available Commands:` of cobra, only they are parsed
 - bld and Kotlin Toolchain: directories named `bld` or `kotlin` are no longer detected as wrapper scripts, which failed with
   `bld command not available`
+- bld and Kotlin Toolchain: suggest `chmod +x bld` if the wrapper script is not executable, instead of
+  `bld command not available` or `command not found: ./kotlin`. `tk --doctor` reports it for `kotlin` too
 - Gradle: `start` supports more ways to declare the plugins of Spring Boot and Quarkus, such as `id "…"`, `id('…')`,
   `apply plugin: '…'` and `alias(libs.plugins.spring.boot)` of the version catalog, not only `id '…'` for Groovy and `id("…")`
   for Kotlin. Plugins in comments are ignored
