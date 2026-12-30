@@ -114,7 +114,14 @@ fn test_java_8_of_pom() {
 #[test]
 fn test_required_jdk_overrides_default_jdk() {
     let pom = ("pom.xml", "<project><java.version>11</java.version></project>");
-    for files in [&[(".java-version", "11"), TOOLCHAIN][..], &[(".sdkmanrc", "java=11.0.2-tem"), TOOLCHAIN], &[pom]] {
+    for files in [
+        &[(".java-version", "11"), TOOLCHAIN][..],
+        &[(".sdkmanrc", "java=11.0.2-tem"), TOOLCHAIN],
+        &[pom],
+        // with BOM
+        &[(".java-version", "\u{FEFF}11"), TOOLCHAIN],
+        &[(".sdkmanrc", "\u{FEFF}java=11.0.2-tem"), TOOLCHAIN],
+    ] {
         let dir = create_project(files);
         write_jdk(&dir.path().join("jdk21/bin/java"), "21.0.8");
         assert_eq!(get_java_home(dir.path(), Some("jdk21")), INSTALLED_JDK, "{files:?}");

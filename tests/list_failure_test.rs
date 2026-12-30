@@ -297,3 +297,54 @@ fn test_package_json_with_comments_in_scripts() {
     let summary = run_tk(dir.path(), &["--summary"]);
     assert_eq!(String::from_utf8_lossy(&summary.stdout), "greet hello\n");
 }
+
+/// Editors on Windows may write a BOM. It's not a syntax error, and the first task is not lost, otherwise `tk build` would
+/// run `cargo build` instead of the task.
+#[test]
+fn test_task_files_with_bom() {
+    let npm_task = r#"{"tasks": [{"label": "build", "type": "npm", "script": "compile"}]}"#;
+    // task files, the stub of the command if there is one besides cargo, and the expected output of `tk build`
+    let cases = [
+        (&[("package.json", r#"{"scripts": {"build": "vite build"}}"#)][..], "npm", "npm executed: run build"),
+        (&[("composer.json", r#"{"scripts": {"build": "x"}}"#)], "composer", "composer executed: run-script build"),
+        (&[("deno.json", r#"{"tasks": {"build": "x"}}"#)], "deno", "deno executed: task build"),
+        (&[("jbang-catalog.json", r#"{"aliases": {"build": {"script-ref": "a.java"}}}"#)], "jbang", "jbang executed: run build"),
+        (&[(".vscode/tasks.json", r#"{"tasks": [{"label": "build", "command": "echo hi"}]}"#)], "cargo", "hi"),
+        (&[(".vscode/tasks.json", npm_task), ("package.json", r#"{"scripts": {"compile": "x"}}"#)], "npm", "npm executed: run compile"),
+        (&[(".zed/tasks.json", r#"[{"label": "build", "command": "echo hi"}]"#)], "cargo", "hi"),
+        (&[("Procfile", "build: echo hi\nweb: echo web\n")], "cargo", "hi"),
+        (&[("queries.sql", "-- QUERY build\nselect 1;\n-- QUERY other\nselect 2;\n-- DSN_URL=sqlite:a\n")], "usql", "select 1;"),
+        (&[("queries.sql", "-- DSN_URL=sqlite:a\n-- QUERY build\nselect 1;\n")], "usql", "sqlite:a"),
+        (&[("Taskfile.ts", "export function build() {}\nexport function other() {}\n")], "bun", "0 build"),
+        (&[("Amberfile", "pub fun build() {\n}\npub fun other() {\n}\n")], "amber", "build()"),
+        (&[("README.md", "```shell {#build}\necho hi\n```\n")], "cargo", "hi"),
+        (&[("Makefile", "build:\n\techo hi\nother:\n\techo other\n")], "make", "make executed: build"),
+        (&[("Makefile.toml", "[tasks.build]\ncommand = \"x\"\n")], "cargo-make", "cargo executed: make build"),
+        (&[("build.xml", r#"<?xml version="1.0"?><project><target name="build"/></project>"#)], "ant", "ant executed: build"),
+        (&[("pyproject.toml", "[tool.rye.scripts]\nbuild = \"echo hi\"\n")], "uv", "hi"),
+    ];
+    for (files, command, expected) in cases {
+        let file = files[0].0;
+        let dir = tempfile::tempdir().unwrap();
+        for (file, content) in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("\u{FEFF}{content}")).unwrap();
+        }
+        std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+        let bin = dir.path().join("fake-bin");
+        std::fs::create_dir(&bin).unwrap();
+        for command in [command, "cargo"] {
+            std::fs::write(bin.join(command), format!("#!/bin/sh\necho \"{command} executed: $*\"\n")).unwrap();
+            std::fs::set_permissions(bin.join(command), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let summary = run_tk(dir.path(), &["--summary"]);
+        let names = String::from_utf8_lossy(&summary.stdout).into_owned();
+        assert!(names.split_whitespace().any(|name| name == "build"), "{file}: {summary:?}");
+        assert!(!names.contains('\u{FEFF}') && summary.stderr.is_empty(), "{file}: {summary:?}");
+        let output = run_tk(dir.path(), &["build"]);
+        let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+        assert!(output.status.success(), "{file}: {text}");
+        assert!(text.contains(expected) && !text.contains("cargo executed: build"), "{file}: {text}");
+    }
+}
