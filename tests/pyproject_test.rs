@@ -2,18 +2,27 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
+
+/// Create a command that prints its name and arguments, and exits with the code.
+fn install(bin: &Path, command: &str, exit_code: i32) {
+    std::fs::create_dir_all(bin).unwrap();
+    let script = bin.join(command);
+    std::fs::write(&script, format!("#!/bin/sh\necho {command} \"$@\"\nexit {exit_code}\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 /// Run tk in a project with the given `pyproject.toml`, and only `commands` are installed.
 fn run_tk(pyproject: &str, commands: &[&str], args: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    run_tk_in(dir.path(), pyproject, commands, args)
+}
+
+fn run_tk_in(root: &Path, pyproject: &str, commands: &[&str], args: &[&str]) -> Output {
     let bin = root.join("fake-bin");
-    std::fs::create_dir(&bin).unwrap();
     for command in commands {
-        let script = bin.join(command);
-        std::fs::write(&script, format!("#!/bin/sh\necho {command} \"$@\"\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        install(&bin, command, 0);
     }
     std::fs::write(root.join("pyproject.toml"), pyproject).unwrap();
     Command::new(env!("CARGO_BIN_EXE_tk"))
@@ -111,6 +120,61 @@ fn test_env_file_of_rye_scripts_overrides_env() {
         let output = run_tk(&pyproject, &["uv"], &[script]);
         assert!(output.status.success(), "{script} {output:?}");
         assert!(stdout(&output).ends_with("\nfile file env\n"), "{script} {output:?}");
+    }
+}
+
+/// Commands in `.venv/bin` were not found, after the scripts before them had been executed
+#[test]
+fn test_chain_of_rye_scripts_with_commands_in_venv() {
+    let pyproject = "[tool.rye.scripts]\none = 'echo one'\nsame = 'echo script'\n\
+        all = { chain = ['one', \"mytool --flag 'a b'\", ['failed', 'x'], 'one'] }\n\
+        nested = { chain = ['same', 'all'] }\n";
+    let dir = tempfile::tempdir().unwrap();
+    let venv_bin = dir.path().join(".venv/bin");
+    for (command, exit_code) in [("mytool", 0), ("same", 0), ("failed", 3)] {
+        install(&venv_bin, command, exit_code);
+    }
+    // the chain is stopped by the failure, and its exit code is that of the command
+    for (task, expected) in [
+        ("all", "one --last\nmytool --flag a b --last\nfailed x --last\n"),
+        // a script takes precedence over the command of the same name
+        ("nested", "script --last\none --last\nmytool --flag a b --last\nfailed x --last\n"),
+    ] {
+        let output = run_tk_in(dir.path(), pyproject, &["uv"], &[task, "--last"]);
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(stdout(&output).ends_with(&format!("execute {task} from uvs\n{expected}")), "{output:?}");
+    }
+}
+
+/// Nothing is executed if any item of the chain is invalid
+#[test]
+fn test_invalid_chain_of_rye_scripts() {
+    let pyproject = |chain: &str| {
+        format!(
+            "[tool.rye.scripts]\none = 'echo one'\nbad-call = {{ call = 'demo:' }}\nempty = []\n\
+            bad-chain = {{ chain = ['one', 'no-such-tool'] }}\nall = {{ chain = ['one', {chain}] }}\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // not executable, as `activate` of virtual environments
+    install(&dir.path().join(".venv/bin"), "activate", 0);
+    let activate = dir.path().join(".venv/bin/activate");
+    std::fs::set_permissions(&activate, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for (chain, reason) in [
+        ("'no-such-tool --flag'", "`no-such-tool` in chain is neither in [tool.rye.scripts] nor in "),
+        // it's only in PATH, as in rye
+        ("'uv sync'", "`uv` in chain is neither in [tool.rye.scripts] nor in "),
+        ("'activate'", "`activate` in chain is neither in [tool.rye.scripts] nor in "),
+        ("'bad-chain'", "`no-such-tool` in chain is neither in [tool.rye.scripts] nor in "),
+        ("'bad-call'", "Python callable must be in the form"),
+        ("'empty'", "script has no arguments"),
+        ("''", "empty command in chain"),
+        ("'all'", "recursive chain: all -> all"),
+    ] {
+        let output = run_tk_in(dir.path(), &pyproject(chain), &["uv"], &["all"]);
+        assert_eq!(output.status.code(), Some(1), "{chain} {output:?}");
+        assert_eq!(stdout(&output).trim_end(), "[tk] execute all from uvs", "{chain} {output:?}");
+        assert!(stderr(&output).contains(reason), "{chain} {output:?}");
     }
 }
 
