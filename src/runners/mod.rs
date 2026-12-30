@@ -193,7 +193,7 @@ pub fn get_runner_file_name(runner: &str) -> &'static str {
         "task" => taskfileyml::find_task_file().unwrap_or("Taskfile.yml"),
         "cargo-make" => "Makefile.toml",
         "just" => "Justfile",
-        "make" => "Makefile",
+        "make" => makefile::find_task_file().unwrap_or("Makefile"),
         "procfile" => "Procfile",
         "usql" => "queries.sql",
         "npm" => "package.json",

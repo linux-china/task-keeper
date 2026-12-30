@@ -6,13 +6,27 @@ use crate::models::Task;
 use crate::task;
 use error_stack::Report;
 use regex::Regex;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use which::which;
 
+/// File names supported by GNU make and mmake, in their order of precedence.
+const TASK_FILES: [&str; 3] = ["GNUmakefile", "makefile", "Makefile"];
+
+/// Find the task file in the current directory, which is the one used by make.
+///
+/// Names are compared with those in the directory, as make does: a broken symbolic link is an error of make, instead of
+/// using the next name, and `Makefile` is not found as `makefile` if the file system ignores case, as on macOS.
+pub fn find_task_file() -> Option<&'static str> {
+    let files: Vec<OsString> = std::fs::read_dir(std::env::current_dir().ok()?)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.file_name()))
+        .collect();
+    TASK_FILES.into_iter().find(|name| files.iter().any(|file| file == name))
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("Makefile").exists())
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
@@ -20,7 +34,8 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    if let Ok(file) = std::fs::File::open("Makefile") {
+    let task_file = find_task_file().unwrap_or("Makefile");
+    if let Ok(file) = std::fs::File::open(task_file) {
         if let Ok(mf) = makefile_lossless::Makefile::from_reader(file) {
             return Ok(mf
                 .rules()
@@ -35,7 +50,7 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     }
     // The goal is the file itself, instead of the default target, whose recipe may have `$(error)`. So errors with
     // a line number are only those of reading the file, and targets after that line are missing in the output.
-    let args = ["-pRrq", "Makefile"];
+    let args = ["-pRrq", task_file];
     let output = capture_command_output("make", &args)?;
     if is_invalid_makefile(&String::from_utf8_lossy(&output.stderr)) {
         ensure_tasks_listed("make", &args, &output)?;
@@ -47,7 +62,7 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
         .lines()
         .filter(|line| line.is_ok() && re.is_match(line.as_ref().unwrap()))
         .map(|line| line.unwrap().split(':').nth(0).unwrap().to_owned())
-        .filter(|task_name| task_name != "Makefile")
+        .filter(|task_name| task_name != task_file)
         .map(|task_name| task!(task_name, "make"))
         .collect();
     // the exit code is 1 if the file itself is not up to date, and targets are printed even if it's 2,

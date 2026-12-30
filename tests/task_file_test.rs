@@ -1,6 +1,7 @@
 //! Task files are detected by all names supported by the runner, and the found one is displayed
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -105,4 +106,42 @@ fn test_other_files() {
         let dir = create_project(file);
         assert!(list_runners(dir.path()).is_empty(), "{file}");
     }
+}
+
+/// The file used by make is listed, whose order of precedence is `GNUmakefile`, `makefile` and `Makefile`
+#[test]
+fn test_makefile() {
+    // the second one is not valid UTF-8, so tasks are listed by `make -pRrq` instead of the parser of tk
+    for comment in [&b"# hi\n"[..], b"# caf\xe9\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["GNUmakefile", "makefile", "Makefile"];
+        for file in files {
+            let content = [comment, format!("hello:\n\t@echo from $(MAKEFILE_LIST)\n{file}-only:\n").as_bytes()].concat();
+            std::fs::write(dir.path().join(file), content).unwrap();
+        }
+        for file in files {
+            assert_eq!(list_runners(dir.path()), [("make".to_owned(), file.to_owned())]);
+            let (_, summary) = run_tk(dir.path(), &["--summary"]);
+            // neither tasks of the other files, nor the file itself
+            let tasks: BTreeSet<&str> = summary.split_whitespace().collect();
+            assert_eq!(tasks, BTreeSet::from(["hello", &format!("{file}-only")]));
+            let (code, stdout) = run_tk(dir.path(), &["hello"]);
+            assert_eq!(code, Some(0), "{file}: {stdout}");
+            assert!(stdout.contains(&format!("from {file}\n")), "{file}: {stdout}");
+            std::fs::remove_file(dir.path().join(file)).unwrap();
+        }
+        assert!(list_runners(dir.path()).is_empty());
+    }
+}
+
+/// Make fails instead of using the next file, so tasks of `Makefile` can't be executed
+#[test]
+fn test_broken_link_of_makefile() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Makefile"), "hello:\n\t@echo hello\n").unwrap();
+    std::os::unix::fs::symlink("missing", dir.path().join("GNUmakefile")).unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    assert!(stdout.contains("GNUmakefile: No such file or directory") && !stdout.contains("hello"), "{stdout}");
+    let (code, stdout) = run_tk(dir.path(), &["hello"]);
+    assert_eq!(code, Some(1), "{stdout}");
 }

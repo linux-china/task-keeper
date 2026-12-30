@@ -53,6 +53,8 @@
 - rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
   `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
   detected, because Grunt doesn't support it
+- make: detect `GNUmakefile` and `makefile`, and list tasks of the file used by make if there are several ones, instead of
+  those of `Makefile`, which failed with `No rule to make target`
 - Markdown: support `bash` code blocks in README.md, which are run by `bash` instead of `sh`
 - just: support recipes in nested modules, such as `tk a::c::deep`, and aliases, such as `tk b` for `alias b := build`,
   instead of `no tasks found`

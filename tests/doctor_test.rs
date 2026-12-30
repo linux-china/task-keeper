@@ -18,6 +18,7 @@ const REQUIREMENTS: &[(&str, &str, &str, &str)] = &[
     ("Makefile.toml", "", "cargo-make", "cargo-make"),
     ("justfile", "", "just", "just"),
     ("Makefile", "", "make", "make"),
+    ("GNUmakefile", "", "make", "make"),
     ("deno.json", "", "deno", "deno"),
     ("jbang-catalog.json", "", "jbang", "jbang"),
     ("pyproject.toml", "[tool.poe]", "poe", "poe"),
