@@ -132,6 +132,11 @@
   with `--fresh`, which requires CMake 3.24
 - CMake: support spaces in `CMAKE_BINARY_DIR`, such as `my build`, and an empty value is the same as unset, instead of
   `cmake -B` without a directory. It's no longer expanded by the shell, except for `~/` at the beginning
+- CMake: `tk release` of a Conan project runs `conan install` for Release first if necessary, instead of failing because
+  dependencies are not found. `tk install` is for Debug only. It's skipped if Conan isn't installed, as before
+- CMake: with `cmake_layout` of Conan and `CMAKE_BINARY_DIR`, use the toolchain file for the build type, instead of the first one
+- CMake: add `test`, which builds the project and runs `ctest`. `tk test` runs it too if the project has other package managers
+- CMake: `tk clean` does nothing if the build directory isn't configured yet, instead of failing
 - Meson: use the build directory configured by Meson, instead of the first one with `compile_commands.json`, which may be that
   of CMake. `tk sync` uses the same directory as other tasks, instead of `builddir` always, and spaces in its name are supported
 - **Breaking**: Meson: `tk build` runs `meson compile` instead of `meson dist`, which creates a source package for release, and

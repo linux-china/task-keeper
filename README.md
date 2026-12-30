@@ -253,6 +253,15 @@ shared with `tk release`. If `conan_toolchain.cmake` is generated in the build d
 toolchain file. A directory configured without it is configured from scratch by `cmake --fresh`, which requires CMake 3.24
 and drops options given before, such as `-DFOO=ON`.
 
+`tk install` is for `tk build`. `tk release` installs dependencies of Conan by itself, and builds missing packages from source:
+`conan install . -s build_type=Release --output-folder=cmake-build-release --build=missing`. It's executed again only if
+`conanfile.txt`, `conanfile.py` or `conan.lock` is modified, and not at all if Conan isn't installed, or the directory is
+configured with your own `CMAKE_TOOLCHAIN_FILE`. For other options, such as a profile, please execute `conan install` with the
+same `build_type` and `--output-folder` before `tk release`.
+
+`tk test` builds the project like `tk build`, and then runs `ctest --test-dir cmake-build-debug -C Debug`, which requires CMake
+3.20. Arguments are passed to `ctest`, such as `tk test --output-on-failure`.
+
 ### Meson
 
 Available. The build directory is the subdirectory configured by `meson setup`. If there are more, `builddir` is preferred, and
