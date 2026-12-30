@@ -1,3 +1,4 @@
+use crate::command_utils::is_interrupted;
 use crate::common::notification::send_notification;
 use crate::errors::KeeperError;
 use crate::managers::ManagerTask;
@@ -16,7 +17,12 @@ enum TaskTarget {
     Manager(&'static str, ManagerTask),
 }
 
-/// Run tasks one by one. All names are checked first, and nothing is executed if any of them is not found.
+/// Task of package managers that continues with the other managers after a failure. npm, pnpm, Yarn 1, Bundler
+/// and Hex exit with 1 if there are outdated dependencies, and it can't be told from an error.
+const OUTDATED: &str = "outdated";
+
+/// Run tasks one by one, and stop at the first failed one, except for `outdated` of package managers.
+/// All names are checked first, and nothing is executed if any of them is not found.
 pub fn run_tasks(
     cli_runner: &str,
     target_task_names: &[&str],
@@ -26,17 +32,46 @@ pub fn run_tasks(
 ) -> Result<(), Report<KeeperError>> {
     let all_tasks = list_all_runner_tasks(cli_runner, true)?;
     let targets = find_all_targets(cli_runner, target_task_names, &all_tasks)?;
+    let several_managers = targets.iter().filter(|(task_name, _)| *task_name == OUTDATED).count() > 1;
+    let mut outdated_failure = None;
     for (task_name, target) in targets {
+        // tasks after `outdated` are not executed, like those after any other failed task
+        if outdated_failure.is_some() && task_name != OUTDATED {
+            break;
+        }
         match target {
             TaskTarget::Runner(runner) => {
                 run_runner_task(runner, task_name, task_args, global_args, verbose)?
             }
             TaskTarget::Manager(manager, task) => {
-                managers::run_task(manager, task, task_name, task_args, global_args, verbose)?
+                let result = managers::run_task(manager, task, task_name, task_args, global_args, verbose);
+                match result {
+                    Err(err) if task_name == OUTDATED && !is_stopped_by_user(&err) => {
+                        if several_managers {
+                            eprintln!("{}", describe_outdated_failure(manager, &err).bold().red());
+                        }
+                        // the exit code of tk is that of the first failure
+                        outdated_failure.get_or_insert(err);
+                    }
+                    result => result?,
+                }
             }
         }
     }
-    Ok(())
+    outdated_failure.map_or(Ok(()), Err)
+}
+
+/// Interactive commands, such as `npm-check -u`, get Ctrl+C as a key instead of a signal, so tk only sees 130.
+fn is_stopped_by_user(err: &Report<KeeperError>) -> bool {
+    is_interrupted() || matches!(err.current_context(), KeeperError::TaskFailed(_, 130))
+}
+
+/// The output of the next manager follows, so the message tells which one it is about.
+fn describe_outdated_failure(manager: &str, err: &Report<KeeperError>) -> String {
+    match err.current_context() {
+        KeeperError::TaskFailed(_, code) => format!("[tk] {} from {} exited with code {}", OUTDATED, manager, code),
+        err => format!("[tk] {} from {}: {}", OUTDATED, manager, err),
+    }
 }
 
 /// Find targets of all tasks in the execution order, or report all names that are not found.

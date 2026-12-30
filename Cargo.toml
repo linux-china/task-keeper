@@ -61,6 +61,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+signal-hook-registry = "1.4"
 
 [profile.release]
 strip = true

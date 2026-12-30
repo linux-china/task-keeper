@@ -39,6 +39,7 @@ struct Notification {
 
 struct FinishedTask {
     name: String,
+    status: i32,
     output: String,
 }
 
@@ -143,12 +144,14 @@ async fn send_nats_message(nats_url: &str, notification: &Notification, timeout:
 }
 
 /// Save outputs of all finished tasks, because the object name is the same for `tk a b`.
-/// tk stops at the first failed task, so the status of the last one is the status of all.
+/// The status is that of the first failed task, which is the exit code of tk. It may not be the last one,
+/// because `tk outdated` continues with other package managers.
 async fn save_oss(notification: &Notification) -> anyhow::Result<()> {
-    let (names, text) = {
+    let (names, status, text) = {
         let mut tasks = FINISHED_TASKS.lock().unwrap();
         tasks.push(FinishedTask {
             name: notification.command_name.clone(),
+            status: notification.status,
             output: [&notification.stdout, &notification.stderr]
                 .into_iter()
                 .flatten()
@@ -156,13 +159,13 @@ async fn save_oss(notification: &Notification) -> anyhow::Result<()> {
                 .collect(),
         });
         let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
-        (names.join(" "), join_outputs(&tasks))
+        (names.join(" "), first_failure(&tasks), join_outputs(&tasks))
     };
     let s3_bucket = required_env("S3_BUCKET")?;
     let minio_client = create_oss_client()?;
     // the prefix is required, otherwise the request is refused by the client
     let mut user_metadata = Multimap::new();
-    user_metadata.insert("x-amz-meta-status".to_string(), notification.status.to_string());
+    user_metadata.insert("x-amz-meta-status".to_string(), status.to_string());
     user_metadata.insert("x-amz-meta-command".to_string(), encode_metadata(&names));
     let timeout = NOTIFICATION_TIMEOUT + Duration::from_secs((text.len() / MIN_UPLOAD_SPEED) as u64);
     upload(&minio_client, &s3_bucket, &notification.task_id, text, user_metadata, timeout).await
@@ -186,6 +189,11 @@ async fn upload(
         Ok(())
     })
     .await
+}
+
+/// Status of the first failed task, or 0 if all tasks are successful.
+fn first_failure(tasks: &[FinishedTask]) -> i32 {
+    tasks.iter().map(|task| task.status).find(|status| *status != 0).unwrap_or(0)
 }
 
 /// Output of the only task as it is, or outputs of all tasks with their names as titles.
@@ -299,6 +307,7 @@ mod tests {
     fn test_join_outputs() {
         let task = |name: &str, output: &str| FinishedTask {
             name: name.to_string(),
+            status: 0,
             output: output.to_string(),
         };
         assert_eq!(join_outputs(&[task("a", "1")]), "1");

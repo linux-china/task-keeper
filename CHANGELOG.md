@@ -34,6 +34,8 @@
 - Display the reason if tasks can't be listed, such as a syntax error in `Rakefile` or `justfile`: the command, its exit code and
   a summary of its error output are printed, instead of `no tasks found` or `EOF while parsing a value`
 - Grunt: display errors of `Gruntfile.js`, instead of a task named `(no`
+- `tk outdated` runs all package managers, instead of stopping at the first one with outdated dependencies, such as npm, whose
+  exit code is 1 in this case. The exit code of `tk` is that of the first failure, and tasks after `outdated` are not executed
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

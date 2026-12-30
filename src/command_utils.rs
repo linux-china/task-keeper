@@ -9,7 +9,7 @@ use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use which::{which, which_in};
@@ -87,6 +87,9 @@ pub fn exit_code(status: &ExitStatus) -> i32 {
 /// Number of task processes running in the foreground, which receive Ctrl+C by themselves.
 static RUNNING_CHILDREN: AtomicUsize = AtomicUsize::new(0);
 
+/// Ctrl+C was pressed while a task process was running
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
 /// Install Ctrl+C handler like cargo/just: while a task process is running, tk ignores Ctrl+C
 /// and lets the process (which receives the same signal from terminal) clean up and exit,
 /// then tk exits with its exit code. Otherwise tk exits immediately with 130.
@@ -95,7 +98,19 @@ pub fn install_ctrlc_handler() {
         if RUNNING_CHILDREN.load(Ordering::SeqCst) == 0 {
             std::process::exit(130);
         }
+        INTERRUPTED.store(true, Ordering::SeqCst);
     });
+    // The handler above runs in another thread, and the task process may exit before it's executed.
+    // This one runs in the signal handler, before tk knows that the process exited, and calls the one above.
+    #[cfg(unix)]
+    unsafe {
+        let _ = signal_hook_registry::register(libc::SIGINT, || INTERRUPTED.store(true, Ordering::SeqCst));
+    }
+}
+
+/// Check whether Ctrl+C was pressed while a task process was running. Its exit code doesn't always tell it.
+pub fn is_interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
 }
 
 /// Rust ignores SIGPIPE, so `println!` panics if the reader exits early, such as `tk --list | head -1`.

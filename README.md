@@ -180,7 +180,9 @@ then you can run `e mvn spring-boot:run` to run your project.
 * doc: generate documentation `mvn javadoc:javadoc`
 * deps: list all dependencies
 * clean: clean build artifacts, maven: `mvn clean`, cargo: `cargo clean`
-* outdated: display outdated dependencies `go list -u -m all`
+* outdated: display outdated dependencies `go list -u -m all`. All package managers of the project are executed, even if one of
+  them fails, because npm, pnpm, Yarn 1, Bundler and Hex exit with 1 if there are outdated dependencies. The exit code of `tk` is
+  that of the first failure
 * update: update outdated dependencies `go get -u`
 * add dependency: `tk add dependency` or `tk -D add dependency` or `tk --runner=npm add dependency`
 
@@ -483,7 +485,7 @@ including the command line after double dash, such as `tk -- npm run build`.
 * NATS: `NATS_URL` environment variable to set NATS server URL, and `task-keeper` as subject. One message for each task.
 * Output saved on OSS: `TK_TASK_ID` environment variable to set OSS object name, such as `tasks/random-uuid`.
   With multiple tasks, such as `tk lint test`, the object contains outputs of all tasks.
-  Exit code and task names are saved as metadata `x-amz-meta-status` and `x-amz-meta-command`.
+  Exit code of the first failed task, or 0, and task names are saved as metadata `x-amz-meta-status` and `x-amz-meta-command`.
     - `S3_ENDPOINT_URL`: such as `http://minio.example.com:9000`
     - `S3_ACCESS_KEY`: access key for S3
     - `S3_SECRET_KEY`: access secret for S3

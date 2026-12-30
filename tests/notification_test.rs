@@ -136,9 +136,16 @@ all = { chain = ["nested", "three"] }
 "#;
     std::fs::write(dir.join("pyproject.toml"), scripts).unwrap();
     std::fs::write(dir.join("CMakeLists.txt"), "").unwrap();
+    std::fs::write(dir.join("Gemfile"), "").unwrap();
+    std::fs::write(dir.join("pubspec.yaml"), "").unwrap();
     std::fs::create_dir(dir.join("bin")).unwrap();
     // `uv` is only required to be available
-    for (name, script) in [("uv", ""), ("cmake", "echo cmake $1; exit $EXIT_CODE")] {
+    for (name, script) in [
+        ("uv", ""),
+        ("cmake", "echo cmake $1; exit $EXIT_CODE"),
+        ("bundle", "echo out-bundle; exit 1"),
+        ("dart", "echo out-dart"),
+    ] {
         let path = dir.join("bin").join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{}\n", script)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -207,6 +214,24 @@ fn test_s3_object_has_outputs_of_all_steps() {
             output
         );
     }
+}
+
+/// tk continues with other package managers, and the status is still the exit code of tk
+#[test]
+fn test_s3_object_has_outputs_of_all_managers() {
+    let (address, received) = start_server(handle_s3);
+    let endpoint = format!("http://{}", address);
+    let output = run_tk(&["outdated"], &s3_env_vars(&endpoint));
+    assert_eq!(output.status.code(), Some(1), "{:?}", output);
+    assert_eq!(
+        *received.lock().unwrap(),
+        [
+            "/bucket/id1 1 outdated\nout-bundle\n",
+            "/bucket/id1 1 outdated outdated\n[tk] execute outdated\nout-bundle\n[tk] execute outdated\nout-dart\n",
+        ],
+        "{:?}",
+        output
+    );
 }
 
 #[test]

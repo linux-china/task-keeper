@@ -4064,6 +4064,7 @@ dependencies = [
  "serde_json",
  "shell-escape",
  "shlex",
+ "signal-hook-registry",
  "tempfile",
  "thiserror",
  "tokio",
