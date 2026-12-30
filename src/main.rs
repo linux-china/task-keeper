@@ -240,7 +240,7 @@ fn main() {
 
     // display tasks
     reset_path_env();
-    list_tasks(None);
+    list_tasks(task_runner);
 }
 
 /// Add directories of the project to PATH, such as `node_modules/.bin`.

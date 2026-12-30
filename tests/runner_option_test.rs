@@ -68,6 +68,7 @@ fn test_only_given_runner_is_loaded() {
     for (runner, _, command, _) in RUNNERS {
         for args in [
             &["-r", runner, "hello"][..],
+            &["-r", runner],
             &["-r", runner, "--list"],
             &["-r", runner, "--list", "--json"],
             &["-r", runner, "--summary"],
@@ -82,6 +83,26 @@ fn test_only_given_runner_is_loaded() {
             assert_eq!(commands, [*command], "{args:?}");
         }
     }
+}
+
+/// `tk -r just` is the same as `tk -r just --list`
+#[test]
+fn test_only_given_runner_is_listed_without_tasks() {
+    let dir = create_project();
+    // the last two have no command to list tasks: a runner and a package manager
+    for name in RUNNERS.iter().map(|(runner, ..)| *runner).chain(["procfile", "cargo"]) {
+        let (output, _) = run_tk(dir.path(), &["-r", name]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let titles: Vec<&str> = stdout.lines().filter(|line| line.contains(" - http")).collect();
+        assert_eq!(titles.len(), 1, "{name}: {stdout}");
+        assert!(titles[0].contains(&format!("  {name}: ")), "{name}: {stdout}");
+        let (listed, _) = run_tk(dir.path(), &["-r", name, "--list"]);
+        assert_eq!(output, listed, "{name}");
+    }
+    // all runners are still listed without `--runner`
+    let (output, _) = run_tk(dir.path(), &[]);
+    let (listed, _) = run_tk(dir.path(), &["--list"]);
+    assert_eq!(output, listed);
 }
 
 #[test]
