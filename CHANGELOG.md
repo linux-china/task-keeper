@@ -21,6 +21,12 @@
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
 - VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
   longer hides the others
+- VS Code tasks: support `options` of all tasks at the top level of `tasks.json`, such as `cwd` and `env`, instead of ignoring
+  them. As in VS Code, they are not used by `npm` tasks, and global `env` is ignored if the task has its own
+- VS Code and Zed tasks: support the shell of a task, such as `"options": {"shell": {"executable": "bash", "args": ["-c"]}}`
+  and `"shell": {"program": "bash"}`, instead of running it by `sh`, so `[[ a == b ]]` failed. Arguments are quoted for
+  PowerShell and cmd too
+- VS Code tasks: tasks with `"hide": true` are no longer listed. They can still be executed by name
 - Procfile and Zed tasks: support command lines starting with a shell builtin, such as `web: exec gunicorn app:app`. A missing
   command is reported by the shell now, and the exit code is 127 instead of 1
 - Procfile: set the environment variable `PORT` to 8000 if it's not set, so `${PORT}` and programs that read `PORT` by

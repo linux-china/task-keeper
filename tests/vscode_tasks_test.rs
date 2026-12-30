@@ -1,4 +1,4 @@
-//! Dependencies and npm scripts of `.vscode/tasks.json`
+//! Dependencies, options and npm scripts of `.vscode/tasks.json`
 #![cfg(unix)]
 
 mod common;
@@ -10,9 +10,13 @@ use std::process::{Command, Output, Stdio};
 
 /// Create a directory with the tasks, and a fake `npm` which prints its arguments and working directory.
 fn create_project(tasks: serde_json::Value) -> tempfile::TempDir {
+    create_project_with_options(serde_json::json!({}), tasks)
+}
+
+fn create_project_with_options(options: serde_json::Value, tasks: serde_json::Value) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".vscode")).unwrap();
-    let tasks_json = serde_json::json!({"version": "2.0.0", "tasks": tasks});
+    let tasks_json = serde_json::json!({"version": "2.0.0", "options": options, "tasks": tasks});
     std::fs::write(dir.path().join(".vscode/tasks.json"), tasks_json.to_string()).unwrap();
     std::fs::create_dir(dir.path().join("fake")).unwrap();
     let npm = dir.path().join("fake/npm");
@@ -202,6 +206,97 @@ fn test_npm_scripts() {
             "npm run build in web".to_owned()
         ]
     );
+}
+
+/// Output of the task, without the line printed by tk
+fn task_output(output: &Output) -> String {
+    assert!(output.status.success(), "{:?}", output);
+    stdout(output).split_once('\n').unwrap().1.to_owned()
+}
+
+#[test]
+fn test_global_options() {
+    let project = create_project_with_options(
+        serde_json::json!({"cwd": "web", "env": {"NAME": "global"}}),
+        serde_json::json!([
+            {"label": "default", "type": "shell", "command": "echo $NAME in $(basename \"$PWD\")"},
+            {"label": "process", "command": "printenv", "args": ["NAME"]},
+            {"label": "own", "type": "shell", "command": "echo $NAME in $(basename \"$PWD\")",
+                "options": {"cwd": "${workspaceFolder}/api", "env": {"NAME": "own"}}},
+            {"label": "npm", "type": "npm", "script": "build"}
+        ]),
+    );
+    let dir = project.path();
+    std::fs::create_dir(dir.join("web")).unwrap();
+    std::fs::create_dir(dir.join("api")).unwrap();
+    let root = dir.file_name().unwrap().to_str().unwrap();
+    for (task, expected) in [
+        ("default", "global in web"),
+        ("process", "global"),
+        ("own", "own in api"),
+        ("npm", &format!("npm run build in {root}")),
+    ] {
+        assert_eq!(task_output(&run(dir, &[task])), format!("{expected}\n"), "{task}");
+    }
+}
+
+#[test]
+fn test_shell() {
+    let bash = serde_json::json!({"shell": {"executable": "bash", "args": ["-c"]}});
+    let project = create_project(serde_json::json!([
+        {"label": "bash", "type": "shell", "command": "[[ abc == a* ]] && echo ok", "options": bash},
+        {"label": "args", "type": "shell", "command": "printf", "args": ["%s,", "a b"], "options": bash},
+        {"label": "variable", "type": "shell", "command": "echo hi",
+            "options": {"shell": {"executable": "${workspaceFolder}/fake/shell", "args": ["${workspaceFolder}"]}}},
+        {"label": "options", "type": "shell", "command": "echo $-", "options": {"shell": {"args": ["-e"]}}},
+        // a script file, because there is no `-c`
+        {"label": "script", "type": "shell", "command": "script.sh", "options": {"shell": {"executable": "bash"}}},
+        {"label": "npm", "type": "npm", "script": "build",
+            "options": {"shell": {"executable": "bash", "args": ["-c", "echo from bash; eval \"$0\""]}}},
+        {"label": "missing", "type": "shell", "command": "echo hi",
+            "options": {"shell": {"executable": "tk-no-such-shell", "args": ["-c"]}}},
+        // the shell is not used
+        {"label": "process", "command": "echo", "args": ["$HOME"],
+            "options": {"shell": {"executable": "tk-no-such-shell"}}}
+    ]));
+    let dir = project.path();
+    let shell = dir.join("fake/shell");
+    std::fs::write(&shell, "#!/bin/sh\necho \"$(basename \"$1\"): $2\"\n").unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("script.sh"), "[[ a == a ]] && echo script\n").unwrap();
+    let root = dir.file_name().unwrap().to_str().unwrap();
+    for (args, expected) in [
+        (&["bash"][..], "ok\n"),
+        (&["args"], "a b,"),
+        (&["args", "-", "it's $HOME"], "a b,it's $HOME,"),
+        (&["variable"], &format!("{root}: echo hi\n")),
+        (&["script"], "script\n"),
+        (&["npm"], &format!("from bash\nnpm run build in {root}\n")),
+        (&["process"], "$HOME\n"),
+    ] {
+        assert_eq!(task_output(&run(dir, args)), expected, "{args:?}");
+    }
+    assert!(task_output(&run(dir, &["options"])).contains('e'));
+    // arguments are refused as for the default shell
+    let output = run(dir, &["bash", "-", "x"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("not supported"), "{output:?}");
+    let output = run(dir, &["missing"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("tk-no-such-shell"), "{output:?}");
+}
+
+#[test]
+fn test_hidden_task() {
+    let project = create_project(serde_json::json!([
+        {"label": "build", "type": "shell", "command": "echo build", "dependsOn": ["prepare"]},
+        {"label": "prepare", "type": "shell", "command": "echo prepare", "hide": true},
+        {"label": "shown", "type": "shell", "command": "echo shown", "hide": false}
+    ]));
+    let output = run(project.path(), &["--list"]);
+    assert!(stdout(&output).contains("shown") && !stdout(&output).contains("prepare"), "{output:?}");
+    assert_eq!(task_output(&run(project.path(), &["prepare"])), "prepare\n");
+    assert!(task_output(&run(project.path(), &["build"])).ends_with("prepare\nbuild\n"));
 }
 
 #[test]

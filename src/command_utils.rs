@@ -155,16 +155,98 @@ fn resolve_program_in(command_name: &str, working_dir: &Option<String>) -> OsStr
     OsString::from(command_name)
 }
 
+/// Syntax of a shell, which decides how to quote arguments
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShellKind {
+    Posix,
+    Cmd,
+    PowerShell,
+    /// Strings in single quotes are supported, but not the escapes of POSIX shells in them
+    Other,
+}
+
+impl Default for ShellKind {
+    /// `sh`, or `cmd` on Windows, see `run_command_by_shell`
+    fn default() -> Self {
+        if cfg!(target_os = "windows") { ShellKind::Cmd } else { ShellKind::Posix }
+    }
+}
+
+impl ShellKind {
+    /// Unknown programs, such as a wrapper script, are considered as POSIX shells.
+    pub fn of(program: &str) -> Self {
+        let name = Path::new(program).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        match name.as_str() {
+            "cmd" => ShellKind::Cmd,
+            "powershell" | "pwsh" => ShellKind::PowerShell,
+            "fish" | "nu" | "xonsh" | "elvish" | "csh" | "tcsh" | "rc" => ShellKind::Other,
+            _ => ShellKind::Posix,
+        }
+    }
+
+    fn split(self, command_line: &str) -> Option<Vec<String>> {
+        match self {
+            ShellKind::Cmd | ShellKind::PowerShell => {
+                Some(windows_args::Args::parse_cmd(command_line).collect::<Vec<String>>())
+            }
+            ShellKind::Posix | ShellKind::Other => shlex::split(command_line),
+        }
+    }
+
+    /// Quote an argument if necessary, or `None` if it's impossible.
+    fn quote_arg(self, arg: &str) -> Option<String> {
+        match self {
+            ShellKind::Posix => Some(shell_escape::unix::escape(arg.into()).into_owned()),
+            ShellKind::Cmd => quote_windows_arg(arg),
+            _ if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_/=+".contains(c)) => {
+                Some(arg.to_owned())
+            }
+            // empty arguments and `"` are not passed to programs correctly before PowerShell 7.3
+            ShellKind::PowerShell if arg.is_empty() || arg.contains('"') || arg.ends_with('\\') => None,
+            ShellKind::PowerShell => Some(format!("'{}'", arg.replace('\'', "''"))),
+            ShellKind::Other if arg.contains(['\'', '\\']) => None,
+            ShellKind::Other => Some(format!("'{}'", arg)),
+        }
+    }
+
+    /// Quote the program of a command line, whose path may contain spaces.
+    pub fn quote_program(self, program: &str) -> Option<String> {
+        self.quote_arg(program).map(|quoted| self.call_operator(&quoted).to_owned() + &quoted)
+    }
+
+    /// PowerShell takes a string at the beginning as an expression without `&`.
+    pub fn call_operator(self, command: &str) -> &'static str {
+        if self == ShellKind::PowerShell && command.starts_with(['\'', '"']) { "& " } else { "" }
+    }
+}
+
+/// Shell chosen by users to run a command line, instead of `sh` or `cmd`
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomShell {
+    pub program: String,
+    /// options before the command line, including `-c`
+    pub args: Vec<String>,
+}
+
+impl CustomShell {
+    pub fn kind(&self) -> ShellKind {
+        ShellKind::of(&self.program)
+    }
+
+    fn command(&self, command_line: &str, working_dir: &Option<String>) -> Command {
+        let mut command = Command::new(resolve_program_in(&self.program, working_dir));
+        command.args(&self.args);
+        add_command_line(&mut command, self.kind(), command_line);
+        command
+    }
+}
+
 /// Split a command line into command name and arguments.
 /// On Windows, cmd.exe/PowerShell command lines follow different quoting rules
 /// than POSIX shells (`shlex` targets), so a dedicated Windows-style splitter
 /// is used there; on other platforms, `shlex::split` is used as before.
 pub fn split_command_line(command_line: &str) -> Option<Vec<String>> {
-    if cfg!(target_os = "windows") {
-        Some(windows_args::Args::parse_cmd(command_line).collect::<Vec<String>>())
-    } else {
-        shlex::split(command_line)
-    }
+    ShellKind::default().split(command_line)
 }
 
 pub fn run_command(
@@ -177,7 +259,7 @@ pub fn run_command(
 
 /// Run command line, by shell only when it contains shell syntax.
 pub fn run_command_line(command_line: &str, verbose: bool) -> Result<CommandOutput, Report<KeeperError>> {
-    let command_and_args = parse_command_line(command_line)?;
+    let command_and_args = parse_command_line(ShellKind::default(), command_line)?;
     if is_shell_script(command_line, &command_and_args) {
         return run_command_by_shell(command_line, &None, &None, verbose);
     }
@@ -193,7 +275,7 @@ pub fn run_user_command_line(
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let command_and_args = parse_command_line(command_line)?;
+    let command_and_args = parse_command_line(ShellKind::default(), command_line)?;
     if is_shell_script(command_line, &command_and_args)
         || find_program(&command_and_args[0], working_dir).is_none()
     {
@@ -212,7 +294,7 @@ pub fn run_command_line_with_args(
     if args.is_empty() {
         return run_command_line(command_line, verbose);
     }
-    let mut command_and_args = parse_command_line(command_line)?;
+    let mut command_and_args = parse_command_line(ShellKind::default(), command_line)?;
     // no reliable way to append arguments to a shell script, so refuse them instead of dropping them
     if is_shell_script(command_line, &command_and_args) {
         return Err(unsupported_args(args, command_line));
@@ -233,20 +315,40 @@ pub fn unsupported_args(args: &[&str], command_line: &str) -> Report<KeeperError
 /// They are quoted, so that the program gets them unchanged, while `$PORT` in the command line still works.
 /// If it's not a single command, such as `a | b`, they may go to the wrong command or nowhere, so they are refused.
 pub fn append_args(command_line: &str, args: &[&str]) -> Result<String, Report<KeeperError>> {
+    append_args_for_shell(ShellKind::default(), command_line, args)
+}
+
+/// Append arguments of `tk` to a command line for the shell, see `append_args`.
+pub fn append_args_for_shell(
+    shell: ShellKind,
+    command_line: &str,
+    args: &[&str],
+) -> Result<String, Report<KeeperError>> {
     if args.is_empty() {
         return Ok(command_line.to_owned());
     }
-    let command_and_args = parse_command_line(command_line)?;
+    // `&` of PowerShell calls the program after it
+    let command = match shell {
+        ShellKind::PowerShell => command_line.strip_prefix("& ").unwrap_or(command_line),
+        _ => command_line,
+    };
+    let command_and_args = parse_command_line(shell, command)?;
     // some shells, such as dash, ignore arguments of `. ./env.sh`
-    if !is_single_command(command_line) || command_and_args[0] == "." {
+    if !is_single_command(shell, command) || command_and_args[0] == "." {
         return Err(unsupported_args(args, command_line));
     }
-    let quoted_args = place_args(&command_and_args, args)
-        .into_iter()
-        .map(quote_arg)
-        .collect::<Option<Vec<String>>>()
-        .ok_or_else(|| unsupported_args(args, command_line))?;
-    Ok(format!("{} {}", command_line, quoted_args.join(" ")))
+    join_args(shell, command_line, &place_args(&command_and_args, args))
+}
+
+/// Add quoted arguments to the end of a command line, or refuse them if it's impossible to quote them.
+pub fn join_args(shell: ShellKind, command_line: &str, args: &[&str]) -> Result<String, Report<KeeperError>> {
+    let mut joined = command_line.to_owned();
+    for arg in args {
+        let quoted_arg = shell.quote_arg(arg).ok_or_else(|| unsupported_args(args, command_line))?;
+        joined.push(' ');
+        joined.push_str(&quoted_arg);
+    }
+    Ok(joined)
 }
 
 /// Arguments to append to a command written by users. npm takes options after `npm run <script>` as its own,
@@ -282,19 +384,10 @@ fn is_npm_script<S: AsRef<str>>(command_and_args: &[S]) -> bool {
     false
 }
 
-/// Quote an argument for the shell if necessary, or `None` if it's impossible.
-fn quote_arg(arg: &str) -> Option<String> {
-    if cfg!(target_os = "windows") {
-        quote_windows_arg(arg)
-    } else {
-        Some(shell_escape::unix::escape(arg.into()).into_owned())
-    }
-}
-
 /// Quote a path to be a single argument in a command line, such as a build directory with spaces.
 pub fn quote_path(path: &str) -> String {
     // only on Windows, where `"` is not allowed in paths, and `\` at the end is not necessary
-    quote_arg(path).unwrap_or_else(|| format!("\"{}\"", path.trim_end_matches('\\')))
+    ShellKind::default().quote_arg(path).unwrap_or_else(|| format!("\"{}\"", path.trim_end_matches('\\')))
 }
 
 /// Quote an argument both for cmd.exe and for programs, which parse the command line by themselves.
@@ -309,8 +402,9 @@ fn quote_windows_arg(arg: &str) -> Option<String> {
     }
 }
 
-fn parse_command_line(command_line: &str) -> Result<Vec<String>, Report<KeeperError>> {
-    split_command_line(command_line)
+fn parse_command_line(shell: ShellKind, command_line: &str) -> Result<Vec<String>, Report<KeeperError>> {
+    shell
+        .split(command_line)
         .filter(|parts| !parts.is_empty())
         .ok_or_else(|| {
             KeeperError::FailedToRunTasks(format!("invalid command line: '{}'", redact_passwords(command_line)))
@@ -477,7 +571,21 @@ pub fn run_command_by_shell(
     env_vars: &Option<HashMap<String, String>>,
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let mut command = shell_command(command_line);
+    run_command_by_custom_shell(&None, command_line, working_dir, env_vars, verbose)
+}
+
+/// Run command line by the given shell, or by the default one, see `run_command_by_shell`.
+pub fn run_command_by_custom_shell(
+    shell: &Option<CustomShell>,
+    command_line: &str,
+    working_dir: &Option<String>,
+    env_vars: &Option<HashMap<String, String>>,
+    verbose: bool,
+) -> Result<CommandOutput, Report<KeeperError>> {
+    let mut command = match shell {
+        Some(shell) => shell.command(command_line, working_dir),
+        None => shell_command(command_line),
+    };
     if let Some(current_dir) = working_dir {
         command.current_dir(current_dir);
     }
@@ -503,20 +611,27 @@ pub fn run_command_by_cmd(command_line: &str, verbose: bool) -> Result<CommandOu
     execute_command(cmd_command(command_line), verbose)
 }
 
-/// cmd.exe doesn't parse its command line by the MSVCRT rules that `Command::arg` escapes for,
-/// e.g. `"` would become `\"`, so the command line is passed verbatim by `raw_arg`.
 /// `/S` strips only the outermost quotes, and `/D` skips AutoRun commands from the registry.
 fn cmd_command(command_line: &str) -> Command {
     let mut command = Command::new("cmd");
     command.args(["/D", "/S", "/C"]);
+    add_command_line(&mut command, ShellKind::Cmd, command_line);
+    command
+}
+
+/// Add the command line to run as the last argument of the shell.
+/// cmd.exe doesn't parse its command line by the MSVCRT rules that `Command::arg` escapes for,
+/// e.g. `"` would become `\"`, so the command line is passed verbatim by `raw_arg`.
+fn add_command_line(command: &mut Command, shell: ShellKind, command_line: &str) {
     #[cfg(windows)]
-    {
+    if shell == ShellKind::Cmd {
         use std::os::windows::process::CommandExt;
         command.raw_arg(format!("\"{}\"", command_line));
+        return;
     }
     #[cfg(not(windows))]
+    let _ = shell;
     command.arg(command_line);
-    command
 }
 
 /// Check whether command line can't be executed as a program with arguments: it contains shell syntax,
@@ -563,8 +678,13 @@ fn needs_shell(command_line: &str) -> bool {
 
 /// Check whether arguments appended to the command line belong to its only command: there is no pipe, redirection,
 /// `&&`, `||`, `;`, `&`, subshell or comment outside of quotes.
-fn is_single_command(command_line: &str) -> bool {
-    let windows = cfg!(target_os = "windows");
+fn is_single_command(shell: ShellKind, command_line: &str) -> bool {
+    let is_cmd = shell == ShellKind::Cmd;
+    let escape = match shell {
+        ShellKind::Posix | ShellKind::Other => Some('\\'),
+        ShellKind::PowerShell => Some('`'),
+        ShellKind::Cmd => None,
+    };
     let mut quote: Option<char> = None;
     let mut previous = ' ';
     let mut chars = command_line.chars();
@@ -573,16 +693,16 @@ fn is_single_command(command_line: &str) -> bool {
             _ if quote == Some(c) => quote = None,
             _ if quote == Some('\'') => {}
             // an escaped character is literal, and nothing should be escaped by the last one
-            '\\' if !windows => {
+            _ if escape == Some(c) => {
                 if chars.next().is_none() {
                     return false;
                 }
             }
             _ if quote.is_some() => {}
             '"' => quote = Some(c),
-            '\'' if !windows => quote = Some(c),
+            '\'' if !is_cmd => quote = Some(c),
             '|' | '&' | ';' | '<' | '>' | '(' | ')' | '\n' => return false,
-            '^' if windows => return false,
+            '^' if is_cmd => return false,
             '#' if previous.is_whitespace() => return false,
             _ => {}
         }
@@ -1028,6 +1148,32 @@ mod tests {
                 assert!(append_args(command_line, &["--name"]).is_err(), "{}", command_line);
             }
         }
+    }
+
+    #[test]
+    fn test_append_args_for_shell() {
+        let append = |program: &str, command_line: &str, args: &[&str]| {
+            append_args_for_shell(ShellKind::of(program), command_line, args).ok()
+        };
+        for (program, command_line, args, expected) in [
+            ("/bin/bash", "a", ["it's", "b\\"], Some(r"a 'it'\''s' 'b\'")),
+            ("C:/Git/bin/bash.exe", "a \\; b", ["$HOME", "x"], Some(r"a \; b '$HOME' x")),
+            ("cmd.exe", "a", ["b c", "$HOME"], Some("a \"b c\" \"$HOME\"")),
+            ("cmd", "a", ["%PATH%", "x"], None),
+            ("pwsh", "a", ["it's $x", "C:\\b"], Some(r"a 'it''s $x' 'C:\b'")),
+            ("PowerShell.exe", "& 'my app' `; 'x | y'", ["--port", "1"], Some("& 'my app' `; 'x | y' --port 1")),
+            ("pwsh", "a; b", ["x", "y"], None),
+            ("pwsh", "a", ["say \"hi\"", ""], None),
+            ("fish", "a", ["b c", "--x=$HOME"], Some("a 'b c' '--x=$HOME'")),
+            // escaped in other ways than POSIX shells
+            ("fish", "a", ["it's", "x"], None),
+            ("nu", "a", ["b\\", "x"], None),
+        ] {
+            assert_eq!(append(program, command_line, &args).as_deref(), expected, "{} {}", program, command_line);
+        }
+        assert_eq!(ShellKind::of("bash").quote_program("/my dir/a").as_deref(), Some("'/my dir/a'"));
+        assert_eq!(ShellKind::of("pwsh").quote_program("/my dir/a").as_deref(), Some("& '/my dir/a'"));
+        assert_eq!(ShellKind::of("pwsh").quote_program("cargo").as_deref(), Some("cargo"));
     }
 
     #[test]

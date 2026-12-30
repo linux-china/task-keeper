@@ -80,8 +80,11 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * task.sh: vanilla shell script, `tk --init shell` to create one. Tasks are listed by executing `./task.sh` without arguments,
   which should only print a line such as `commands: start, stop`. The script is not executed if it doesn't contain `commands:`
 * VS Code Tasks(.vscode/tasks.json): https://code.visualstudio.com/docs/editor/tasks . `shell`, `process` and `npm` tasks are
-  supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`
-* zed Tasks: https://zed.dev/docs/tasks
+  supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`. Tasks with `hide` are
+  not listed, but they can be executed by name. Shell tasks are run by `sh`, or `cmd` on Windows, unless `options.shell` is
+  given. As in VS Code, `args` of the shell should contain `-c`, such as `{"executable": "bash", "args": ["-c"]}`
+* zed Tasks: https://zed.dev/docs/tasks . They are run by `sh`, or `cmd` on Windows, unless `shell` is given, such as
+  `{"program": "bash"}`
 * poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet .
   Private tasks, such as `_build`, are not listed, because poe refuses to execute them directly
 * argc: a Bash-based command runner https://github.com/sigoden/argc

@@ -1,4 +1,4 @@
-//! `cwd` and variables of `.zed/tasks.json`
+//! `cwd`, `shell` and variables of `.zed/tasks.json`
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -104,6 +104,44 @@ fn test_missing_cwd() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no-such-dir' of zed task 'missing' does not exist"), "{}", stderr);
     assert!(!root.join("executed").exists());
+}
+
+#[test]
+fn test_shell() {
+    let bash = serde_json::json!({"program": "bash"});
+    let login = serde_json::json!({"with_arguments": {"program": "bash", "args": ["--login"]}});
+    let (_dir, root) = create_project(serde_json::json!([
+        {"label": "bash", "command": "[[ abc == a* ]] && echo $GREETING", "shell": bash, "env": {"GREETING": "hi"}},
+        {"label": "args", "command": "printf", "args": ["%s,", "a b", "$HOME"], "shell": bash},
+        {"label": "program", "command": "$ZED_WORKTREE_ROOT/where.sh", "args": ["a  b"], "shell": bash, "cwd": "sub"},
+        // a function of `.bash_profile` in the home directory
+        {"label": "login", "command": "greet", "args": ["$HOME"], "shell": login},
+        {"label": "system", "command": "echo $0", "shell": "system"},
+        {"label": "missing", "command": "echo hi", "shell": {"program": "tk-no-such-shell"}},
+        {"label": "invalid", "command": "echo hi", "shell": "bash"}
+    ]));
+    std::fs::write(root.join("sub/.bash_profile"), "greet() { echo hello \"$#\" \"$@\"; }\n").unwrap();
+    for (task, args, expected) in [
+        ("bash", &[][..], "hi\n"),
+        ("args", &[], "a b,$HOME,"),
+        ("program", &[], "root 1 a  b\n"),
+        ("program", &["-", "it's"], "root 2 a  b it's\n"),
+        ("login", &[], "hello 1 $HOME\n"),
+        ("login", &["-", "x y"], "hello 2 $HOME x y\n"),
+        ("system", &[], "sh\n"),
+    ] {
+        let output = command(&root, task).args(args).output().unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert_eq!(task_output(&output, task), expected, "{} {:?}", task, args);
+    }
+    for (task, message) in [
+        ("missing", "tk-no-such-shell"),
+        ("invalid", "task 'invalid' of .zed/tasks.json is ignored: "),
+    ] {
+        let output = command(&root, task).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{:?}", output);
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{:?}", output);
+    }
 }
 
 #[test]

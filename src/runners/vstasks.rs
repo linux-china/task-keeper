@@ -1,6 +1,6 @@
 use crate::command_utils::{
-    append_args, exit_code, place_args, print_line, run_command_by_shell, run_command_with_env_vars,
-    split_command_line, CommandOutput, SigpipeIgnoredGuard,
+    append_args_for_shell, exit_code, place_args, print_line, run_command_by_custom_shell, run_command_with_env_vars,
+    split_command_line, CommandOutput, CustomShell, ShellKind, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
 use crate::errors::KeeperError;
@@ -22,6 +22,51 @@ use std::sync::{Mutex, Once, OnceLock};
 struct TasksJson {
     /// parsed one by one, so that an unsupported task doesn't affect the others
     tasks: Option<Vec<serde_json::Value>>,
+    /// options of all tasks, which don't affect the tasks either if they are invalid
+    options: Option<serde_json::Value>,
+    windows: Option<serde_json::Value>,
+    linux: Option<serde_json::Value>,
+    osx: Option<serde_json::Value>,
+}
+
+impl TasksJson {
+    /// Options of all tasks for the current platform, and errors of the invalid ones, which are ignored.
+    fn global_options(&mut self) -> (CommandOptions, Vec<String>) {
+        let mut errors = vec![];
+        let mut invalid = |name: &str, e: serde_json::Error| {
+            errors.push(format!("`{}` of .vscode/tasks.json is ignored: {}", name, e));
+        };
+        let mut options = CommandOptions::default();
+        if let Some(value) = self.options.take() {
+            match serde_json::from_value(value) {
+                Ok(global_options) => options = global_options,
+                Err(e) => invalid("options", e),
+            }
+        }
+        let (name, platform) = for_platform(
+            ("windows", &mut self.windows),
+            ("linux", &mut self.linux),
+            ("osx", &mut self.osx),
+        );
+        if let Some(value) = platform.take() {
+            match serde_json::from_value::<PlatformConfig>(value) {
+                Ok(config) => options.assign(&config.options.unwrap_or_default()),
+                Err(e) => invalid(name, e),
+            }
+        }
+        (options, errors)
+    }
+}
+
+/// Configuration for the current platform
+fn for_platform<T>(windows: T, linux: T, osx: T) -> T {
+    if cfg!(target_os = "windows") {
+        windows
+    } else if cfg!(target_os = "macos") {
+        osx
+    } else {
+        linux
+    }
 }
 
 /// `command` or one of `args`: a string, strings joined by space, or `{"value": "a b", "quoting": "strong"}`
@@ -95,12 +140,203 @@ impl From<&str> for CommandString {
 }
 
 // Command options
-#[derive(Deserialize, Debug, Default, Clone)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 struct CommandOptions {
     // current working directory
     cwd: Option<String>,
     // environment variables passed to the task
     env: Option<HashMap<String, String>>,
+    // shell to run the task, only for tasks of type `shell` and `npm`
+    shell: Option<ShellOptions>,
+}
+
+impl CommandOptions {
+    /// Override with platform-specific options. `env` is merged by variable name.
+    fn assign(&mut self, options: &CommandOptions) {
+        assign(&mut self.cwd, &options.cwd);
+        if let Some(env_vars) = &options.env {
+            self.env.get_or_insert_default().extend(env_vars.clone());
+        }
+        if let Some(shell) = &options.shell {
+            let target = self.shell.get_or_insert_default();
+            assign(&mut target.executable, &shell.executable);
+            assign(&mut target.args, &shell.args);
+            assign(&mut target.quoting, &shell.quoting);
+        }
+    }
+
+    /// Use global options for the missing ones. Like VS Code, `env` is not merged: global variables are ignored
+    /// if the task has its own.
+    fn fill(&mut self, options: &CommandOptions) {
+        fill(&mut self.cwd, &options.cwd);
+        fill(&mut self.env, &options.env);
+        if let Some(shell) = &options.shell {
+            let target = self.shell.get_or_insert_default();
+            fill(&mut target.executable, &shell.executable);
+            fill(&mut target.args, &shell.args);
+            fill(&mut target.quoting, &shell.quoting);
+        }
+    }
+}
+
+fn assign<T: Clone>(target: &mut Option<T>, source: &Option<T>) {
+    if source.is_some() {
+        target.clone_from(source);
+    }
+}
+
+fn fill<T: Clone>(target: &mut Option<T>, source: &Option<T>) {
+    if target.is_none() {
+        target.clone_from(source);
+    }
+}
+
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
+struct ShellOptions {
+    executable: Option<String>,
+    args: Option<Vec<String>>,
+    quoting: Option<ShellQuotes>,
+}
+
+impl ShellOptions {
+    fn resolve(self, resolve: &dyn Fn(&str) -> Result<String, Report<KeeperError>>) -> Result<Self, Report<KeeperError>> {
+        Ok(ShellOptions {
+            executable: self.executable.map(|executable| resolve(&executable)).transpose()?,
+            args: self.args.map(|args| args.iter().map(|arg| resolve(arg)).collect()).transpose()?,
+            quoting: self.quoting,
+        })
+    }
+
+    /// Shell to run the task, or `None` for the default one of tk. Like VS Code, `-c` is not added to `args`
+    /// of `executable`: `bash` without `args` runs a script file.
+    fn custom_shell(&self) -> Option<CustomShell> {
+        let mut args = self.args.clone().unwrap_or_default();
+        if let Some(program) = self.executable.clone() {
+            return Some(CustomShell { program, args });
+        }
+        // options for the default shell
+        self.args.as_ref()?;
+        let (program, run_command) = if cfg!(target_os = "windows") { ("cmd", "/c") } else { ("sh", "-c") };
+        if !args.iter().any(|arg| arg.eq_ignore_ascii_case(run_command)) {
+            args.push(run_command.to_owned());
+        }
+        Some(CustomShell { program: program.to_owned(), args })
+    }
+
+    fn kind(&self) -> ShellKind {
+        self.executable.as_deref().map(ShellKind::of).unwrap_or_default()
+    }
+
+    fn quotes(&self) -> ShellQuotes {
+        self.quoting.clone().unwrap_or_else(|| ShellQuotes::of(self.kind()))
+    }
+}
+
+/// Characters of a shell to quote `command` and `args`
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+struct ShellQuotes {
+    escape: Option<EscapeQuotes>,
+    strong: Option<char>,
+    weak: Option<char>,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged, expecting = "expected a character, or an object with `escapeChar` and `charsToEscape`")]
+enum EscapeQuotes {
+    /// only spaces are escaped
+    Spaces(char),
+    #[serde(rename_all = "camelCase")]
+    Chars { escape_char: char, chars_to_escape: String },
+}
+
+impl ShellQuotes {
+    fn of(shell: ShellKind) -> Self {
+        let quotes = |escape_char: char, chars_to_escape: &str| ShellQuotes {
+            escape: Some(EscapeQuotes::Chars { escape_char, chars_to_escape: chars_to_escape.to_owned() }),
+            strong: Some('\''),
+            weak: Some('"'),
+        };
+        match shell {
+            // cmd.exe only supports double quotes
+            ShellKind::Cmd => ShellQuotes { escape: None, strong: Some('"'), weak: None },
+            ShellKind::PowerShell => quotes('`', " \"'()"),
+            ShellKind::Posix | ShellKind::Other => quotes('\\', " \"'"),
+        }
+    }
+
+    fn escape_char(&self) -> Option<char> {
+        self.escape.as_ref().map(|escape| match escape {
+            EscapeQuotes::Spaces(escape_char) | EscapeQuotes::Chars { escape_char, .. } => *escape_char,
+        })
+    }
+
+    /// The value is not changed if the shell doesn't support this kind of quotes.
+    fn quote(&self, value: &str, quoting: Quoting) -> String {
+        let surround = |quote: Option<char>| match quote {
+            Some(quote) => format!("{quote}{value}{quote}"),
+            None => value.to_owned(),
+        };
+        match quoting {
+            Quoting::Strong => surround(self.strong),
+            Quoting::Weak => surround(self.weak),
+            Quoting::Escape => {
+                let (escape_char, chars_to_escape) = match &self.escape {
+                    Some(EscapeQuotes::Spaces(escape_char)) => (*escape_char, " "),
+                    Some(EscapeQuotes::Chars { escape_char, chars_to_escape }) => (*escape_char, &chars_to_escape[..]),
+                    None => return value.to_owned(),
+                };
+                let mut escaped = String::new();
+                for c in value.chars() {
+                    if chars_to_escape.contains(c) {
+                        escaped.push(escape_char);
+                    }
+                    escaped.push(c);
+                }
+                escaped
+            }
+        }
+    }
+
+    fn quote_command_string(&self, command_string: &CommandString) -> String {
+        match command_string.quoting {
+            Some(quoting) => self.quote(&command_string.value, quoting),
+            None => self.quote_if_necessary(&command_string.value),
+        }
+    }
+
+    fn quote_if_necessary(&self, value: &str) -> String {
+        if self.needs_quotes(value) {
+            self.quote(value, Quoting::Strong)
+        } else {
+            value.to_owned()
+        }
+    }
+
+    /// Check whether the value contains spaces which are neither quoted nor escaped.
+    fn needs_quotes(&self, value: &str) -> bool {
+        let is_quote = |c: char| Some(c) == self.strong || Some(c) == self.weak;
+        // already quoted
+        if value.len() >= 2 && value.starts_with(is_quote) && value.chars().last() == value.chars().next() {
+            return false;
+        }
+        let escape_char = self.escape_char();
+        let mut quote: Option<char> = None;
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            if quote.is_some() {
+                if quote == Some(c) {
+                    quote = None;
+                }
+            } else if Some(c) == escape_char {
+                chars.next();
+            } else if is_quote(c) {
+                quote = Some(c);
+            } else if c == ' ' {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 // --- Platform-specific configuration ---
@@ -159,6 +395,11 @@ struct VSTask {
     depends_on: Option<DependsOn>,
     depends_order: Option<String>,
     is_background: Option<bool>,
+    /// not listed, but it can be executed by name or as a dependency
+    hide: Option<bool>,
+    /// top-level `options` of tasks.json
+    #[serde(skip)]
+    global_options: CommandOptions,
     // Platform-specific configurations
     windows: Option<PlatformConfig>,
     linux: Option<PlatformConfig>,
@@ -222,7 +463,8 @@ impl VSTask {
     }
 
     /// Configuration for the current platform, merged like VS Code: platform-specific `command`, `args`
-    /// and `cwd` replace those of the task, and `env` is merged by variable name.
+    /// and `cwd` replace those of the task, and `env` is merged by variable name. Global options are used
+    /// for the missing ones, but not for npm tasks.
     fn effective_config(&self) -> PlatformConfig {
         if let Some(script) = self.npm_script() {
             // the package manager is the one of the workspace, even if the script is in another directory
@@ -234,30 +476,14 @@ impl VSTask {
             args: self.args.clone(),
             options: self.options.clone(),
         };
-        let platform_config = if cfg!(target_os = "windows") {
-            &self.windows
-        } else if cfg!(target_os = "macos") {
-            &self.osx
-        } else {
-            &self.linux
-        };
-        if let Some(platform) = platform_config {
-            if platform.command.is_some() {
-                config.command = platform.command.clone();
-            }
-            if platform.args.is_some() {
-                config.args = platform.args.clone();
-            }
+        if let Some(platform) = for_platform(&self.windows, &self.linux, &self.osx) {
+            assign(&mut config.command, &platform.command);
+            assign(&mut config.args, &platform.args);
             if let Some(platform_options) = &platform.options {
-                let options = config.options.get_or_insert_default();
-                if platform_options.cwd.is_some() {
-                    options.cwd = platform_options.cwd.clone();
-                }
-                if let Some(env_vars) = &platform_options.env {
-                    options.env.get_or_insert_default().extend(env_vars.clone());
-                }
+                config.options.get_or_insert_default().assign(platform_options);
             }
         }
+        config.options.get_or_insert_default().fill(&self.global_options);
         config
     }
 
@@ -281,71 +507,24 @@ impl VSTask {
 /// such as `$HOME` or `*.js`, is still interpreted by shell.
 /// `original_command` is the command before variables are resolved: a single program, whose path has spaces
 /// only after resolving, is quoted too.
-fn build_shell_command_line(command: &CommandString, original_command: &str, args: &[CommandString]) -> String {
+fn build_shell_command_line(
+    shell: &ShellOptions,
+    command: &CommandString,
+    original_command: &str,
+    args: &[CommandString],
+) -> String {
+    let quotes = shell.quotes();
     if args.is_empty()
         && command.quoting.is_none()
-        && (command.value == original_command || needs_quotes(original_command))
+        && (command.value == original_command || quotes.needs_quotes(original_command))
     {
         return command.value.clone();
     }
-    std::iter::once(command)
-        .chain(args)
-        .map(quote_command_string)
+    let command = quotes.quote_command_string(command);
+    std::iter::once(shell.kind().call_operator(&command).to_owned() + &command)
+        .chain(args.iter().map(|arg| quotes.quote_command_string(arg)))
         .collect::<Vec<String>>()
         .join(" ")
-}
-
-fn quote_command_string(command_string: &CommandString) -> String {
-    let value = &command_string.value;
-    match command_string.quoting {
-        None => quote_if_necessary(value),
-        // cmd.exe only supports double quotes
-        Some(Quoting::Strong) if cfg!(target_os = "windows") => format!("\"{}\"", value),
-        Some(_) if cfg!(target_os = "windows") => value.clone(),
-        Some(Quoting::Strong) => format!("'{}'", value),
-        Some(Quoting::Weak) => format!("\"{}\"", value),
-        Some(Quoting::Escape) => value
-            .replace(' ', "\\ ")
-            .replace('"', "\\\"")
-            .replace('\'', "\\'"),
-    }
-}
-
-fn quote_if_necessary(value: &str) -> String {
-    if !needs_quotes(value) {
-        value.to_owned()
-    } else if cfg!(target_os = "windows") {
-        format!("\"{}\"", value)
-    } else {
-        format!("'{}'", value)
-    }
-}
-
-/// Check whether the value contains spaces which are neither quoted nor escaped.
-fn needs_quotes(value: &str) -> bool {
-    // cmd.exe only supports double quotes
-    let windows = cfg!(target_os = "windows");
-    let is_quote = |c: char| c == '"' || (c == '\'' && !windows);
-    // already quoted
-    if value.len() >= 2 && value.starts_with(is_quote) && value.chars().last() == value.chars().next() {
-        return false;
-    }
-    let mut quote: Option<char> = None;
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        if quote.is_some() {
-            if quote == Some(c) {
-                quote = None;
-            }
-        } else if c == '\\' && !windows {
-            chars.next();
-        } else if is_quote(c) {
-            quote = Some(c);
-        } else if c == ' ' {
-            return true;
-        }
-    }
-    false
 }
 
 /// VS Code variables which depend on the editor or are not supported by tk.
@@ -437,6 +616,11 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
 
 /// Tasks without label or command are skipped, except compound tasks.
 fn to_listed_task(task: &VSTask) -> Option<Task> {
+    let hidden = task.hide.unwrap_or(false);
+    describe_task(task).map(|listed_task| Task { hidden, ..listed_task })
+}
+
+fn describe_task(task: &VSTask) -> Option<Task> {
     let label = task.label()?;
     let config = task.effective_config();
     let Some(command) = config.command else {
@@ -447,11 +631,13 @@ fn to_listed_task(task: &VSTask) -> Option<Task> {
     };
     let args = config.args.unwrap_or_default();
     if task.is_shell() {
-        let command_line = build_shell_command_line(&command, &command.value, &args);
+        let shell = config.options.and_then(|options| options.shell).unwrap_or_default();
+        let command_line = build_shell_command_line(&shell, &command, &command.value, &args);
         Some(task!(label, "vscode", "shell", command_line))
     } else {
+        let quotes = ShellQuotes::of(ShellKind::default());
         let command_line = std::iter::once(command.value)
-            .chain(args.iter().map(|arg| quote_if_necessary(&arg.value)))
+            .chain(args.iter().map(|arg| quotes.quote_if_necessary(&arg.value)))
             .collect::<Vec<String>>()
             .join(" ");
         Some(task!(label, "vscode", command_line))
@@ -469,13 +655,20 @@ fn parse_tasks_json() -> Result<Vec<VSTask>, Report<KeeperError>> {
     Ok(tasks)
 }
 
-/// Parse all tasks, and return errors of the invalid ones.
+/// Parse all tasks with global options, and return errors of the invalid ones.
 fn parse_tasks(data: &str) -> Result<(Vec<VSTask>, Vec<String>), Report<KeeperError>> {
     let json_value = parse_to_serde_value::<serde_json::Value>(data, &Default::default())
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
-    let tasks_json = serde_json::from_value::<TasksJson>(json_value)
+    let mut tasks_json = serde_json::from_value::<TasksJson>(json_value)
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
-    Ok(parse_editor_tasks(tasks_json.tasks.unwrap_or_default(), ".vscode/tasks.json"))
+    let (global_options, mut errors) = tasks_json.global_options();
+    let (mut tasks, task_errors) =
+        parse_editor_tasks::<VSTask>(tasks_json.tasks.unwrap_or_default(), ".vscode/tasks.json");
+    for task in &mut tasks {
+        task.global_options = global_options.clone();
+    }
+    errors.extend(task_errors);
+    Ok((tasks, errors))
 }
 
 fn find_task<'a>(tasks: &'a [VSTask], label: &str) -> Option<&'a VSTask> {
@@ -532,7 +725,8 @@ struct TaskCommand {
 
 #[derive(Debug)]
 enum Program {
-    Shell(String),
+    /// command line, and the shell to run it instead of the default one
+    Shell(String, Option<CustomShell>),
     Process(Vec<String>),
 }
 
@@ -580,8 +774,12 @@ impl TaskCommand {
                     .collect::<Result<HashMap<String, String>, Report<KeeperError>>>()
             })
             .transpose()?;
-        let program = if task.is_shell() {
-            Program::Shell(build_shell_command_line(&resolve_string(&command)?, &command.value, &args))
+        // npm is executed directly, unless its shell is given, such as a login shell which sets `PATH`
+        let has_shell = task.npm_script().is_some() && options.shell.is_some();
+        let program = if task.is_shell() || has_shell {
+            let shell = options.shell.unwrap_or_default().resolve(&resolve)?;
+            let command_line = build_shell_command_line(&shell, &resolve_string(&command)?, &command.value, &args);
+            Program::Shell(command_line, shell.custom_shell())
         } else {
             // variables are resolved after splitting, because their values may contain spaces
             let mut command_and_args = if command.quoting.is_some() {
@@ -607,7 +805,10 @@ impl TaskCommand {
     /// Append arguments given by users of tk. Variables in them are not resolved.
     fn append_args(&mut self, args: &[&str]) -> Result<(), Report<KeeperError>> {
         match &mut self.program {
-            Program::Shell(command_line) => *command_line = append_args(command_line, args)?,
+            Program::Shell(command_line, shell) => {
+                let kind = shell.as_ref().map(CustomShell::kind).unwrap_or_default();
+                *command_line = append_args_for_shell(kind, command_line, args)?;
+            }
             Program::Process(command_and_args) => {
                 let args = place_args(command_and_args, args);
                 command_and_args.extend(args.into_iter().map(str::to_owned));
@@ -626,8 +827,8 @@ impl TaskCommand {
         }
         let working_dir = Some(self.working_dir.clone());
         match &self.program {
-            Program::Shell(command_line) => {
-                run_command_by_shell(command_line, &working_dir, &self.env_vars, verbose)
+            Program::Shell(command_line, shell) => {
+                run_command_by_custom_shell(shell, command_line, &working_dir, &self.env_vars, verbose)
             }
             Program::Process(command_and_args) => {
                 let args: Vec<&str> = command_and_args[1..].iter().map(AsRef::as_ref).collect();
@@ -950,14 +1151,108 @@ mod tests {
         let config = task.effective_config();
         assert_eq!(config.command, Some("npm".into()));
         assert_eq!(config.args, Some(strings(&["run", "build"])));
-        assert!(config.options.is_none());
+        assert_eq!(config.options, Some(CommandOptions::default()));
+    }
+
+    fn parse_with_options(json: serde_json::Value) -> Vec<CommandOptions> {
+        let (tasks, errors) = parse_tasks(&json.to_string()).unwrap();
+        assert!(errors.is_empty(), "{:?}", errors);
+        tasks.iter().map(|task| task.effective_config().options.unwrap()).collect()
+    }
+
+    #[test]
+    fn test_global_options() {
+        let platform = serde_json::json!({"options": {"env": {"B": "platform"}, "shell": {"args": ["-e", "-c"]}}});
+        let options = parse_with_options(serde_json::json!({
+            "options": {"cwd": "web", "env": {"A": "global", "B": "global"}, "shell": {"executable": "bash", "args": ["-c"]}},
+            "windows": platform,
+            "linux": platform,
+            "osx": platform,
+            "tasks": [
+                {"label": "default", "type": "shell", "command": "a"},
+                {"label": "own", "type": "shell", "command": "a",
+                    "options": {"cwd": "api", "env": {"C": "task"}, "shell": {"executable": "zsh"}}},
+                {"label": "platform", "type": "shell", "command": "a",
+                    "windows": platform, "linux": platform, "osx": platform},
+                {"type": "npm", "script": "build"}
+            ]
+        }));
+        let expected = |cwd: &str, env: serde_json::Value, executable: &str| -> CommandOptions {
+            let shell = serde_json::json!({"executable": executable, "args": ["-e", "-c"]});
+            serde_json::from_value(serde_json::json!({"cwd": cwd, "env": env, "shell": shell})).unwrap()
+        };
+        assert_eq!(options[0], expected("web", serde_json::json!({"A": "global", "B": "platform"}), "bash"));
+        // `env` is not merged with that of the task, but `shell` is
+        assert_eq!(options[1], expected("api", serde_json::json!({"C": "task"}), "zsh"));
+        assert_eq!(options[2], expected("web", serde_json::json!({"B": "platform"}), "bash"));
+        assert_eq!(options[3], CommandOptions::default());
+    }
+
+    #[test]
+    fn test_invalid_global_options_do_not_affect_tasks() {
+        let (tasks, errors) = parse_tasks(
+            r#"{
+                "options": {"env": {"PORT": 80}},
+                "windows": {"options": {"cwd": 1}},
+                "linux": {"options": {"cwd": 1}},
+                "osx": {"options": {"cwd": 1}},
+                "tasks": [{"label": "a", "command": "echo"}, {"label": "b"}, {"label": 1}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(errors.len(), 3);
+        assert!(errors[0].starts_with("`options` of .vscode/tasks.json is ignored: "), "{}", errors[0]);
+        let platform = for_platform("windows", "linux", "osx");
+        assert!(errors[1].starts_with(&format!("`{}` of .vscode/tasks.json is ignored: ", platform)), "{}", errors[1]);
+        assert!(errors[2].contains("#3"), "{}", errors[2]);
+    }
+
+    fn shell(json: serde_json::Value) -> ShellOptions {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn test_custom_shell() {
+        let custom_shell = |json: serde_json::Value| {
+            let resolve = |value: &str| resolve_variables(value, "/work");
+            let shell = shell(json).resolve(&resolve).unwrap().custom_shell()?;
+            Some([&[shell.program], &shell.args[..]].concat().join(" "))
+        };
+        assert_eq!(custom_shell(serde_json::json!({})), None);
+        // `-c` is not added, as in VS Code
+        assert_eq!(custom_shell(serde_json::json!({"executable": "bash"})).unwrap(), "bash");
+        assert_eq!(
+            custom_shell(serde_json::json!({"executable": "${workspaceFolder}/sh", "args": ["${workspaceFolder}", "-c"]}))
+                .unwrap(),
+            "/work/sh /work -c"
+        );
+        // options of the default shell
+        let expected = if cfg!(windows) { ["cmd -x /c", "cmd /C"] } else { ["sh -x -c", "sh -c"] };
+        assert_eq!(custom_shell(serde_json::json!({"args": ["-x"]})).unwrap(), expected[0]);
+        let run_command = if cfg!(windows) { "/C" } else { "-c" };
+        assert_eq!(custom_shell(serde_json::json!({"args": [run_command]})).unwrap(), expected[1]);
+    }
+
+    #[test]
+    fn test_build_command_line_for_shell() {
+        let args = ["a b".into(), quoted("it's (x)", Quoting::Escape), quoted("$x", Quoting::Weak)];
+        let quoting = serde_json::json!({"escape": "^", "strong": "|"});
+        for (json, expected) in [
+            (serde_json::json!({"executable": "/bin/bash"}), r#"'my app' 'a b' it\'s\ (x) "$x""#),
+            (serde_json::json!({"executable": "pwsh"}), r#"& 'my app' 'a b' it`'s` `(x`) "$x""#),
+            (serde_json::json!({"executable": "cmd.exe"}), r#""my app" "a b" it's (x) $x"#),
+            (serde_json::json!({"executable": "bash", "quoting": quoting}), "|my app| |a b| it's^ (x) $x"),
+        ] {
+            assert_eq!(build_shell_command_line(&shell(json), &"my app".into(), "my app", &args), expected);
+        }
     }
 
     #[cfg(not(windows))]
     #[test]
     fn test_build_shell_command_line() {
         let build = |command: &str, args: &[&str]| {
-            build_shell_command_line(&command.into(), command, &strings(args))
+            build_shell_command_line(&ShellOptions::default(), &command.into(), command, &strings(args))
         };
         // whole command line
         assert_eq!(build("echo a | wc -l", &[]), "echo a | wc -l");
@@ -969,7 +1264,9 @@ mod tests {
             "echo 'a b' $HOME *.js 'c d' --x=\"e f\" g\\ h"
         );
         // spaces from resolved variables
-        let resolved = |command: &str, original: &str| build_shell_command_line(&command.into(), original, &[]);
+        let resolved = |command: &str, original: &str| {
+            build_shell_command_line(&ShellOptions::default(), &command.into(), original, &[])
+        };
         assert_eq!(resolved("/my dir/run.sh", "${workspaceFolder}/run.sh"), "'/my dir/run.sh'");
         assert_eq!(resolved("ls /dir | wc", "ls ${workspaceFolder} | wc"), "ls /dir | wc");
     }
@@ -982,13 +1279,14 @@ mod tests {
             quoted("$HOME x", Quoting::Weak),
             quoted("it's \"a b\"", Quoting::Escape),
         ];
+        let shell = ShellOptions::default();
         assert_eq!(
-            build_shell_command_line(&"echo".into(), "echo", &args),
+            build_shell_command_line(&shell, &"echo".into(), "echo", &args),
             r#"echo '$HOME' "$HOME x" it\'s\ \"a\ b\""#
         );
         // a quoted command is a single program
         let command = quoted("my app", Quoting::Strong);
-        assert_eq!(build_shell_command_line(&command, "my app", &[]), "'my app'");
+        assert_eq!(build_shell_command_line(&shell, &command, "my app", &[]), "'my app'");
     }
 
     #[test]
@@ -1063,14 +1361,18 @@ mod tests {
             {"label": "one", "type": "shell", "dependsOn": "a"},
             {"label": "a", "type": "shell", "command": "echo", "args": [{"value": "x y", "quoting": "weak"}]},
             {"label": "default type", "command": "echo hi"},
+            // it can be executed by name
+            {"label": "hidden", "command": "echo hi", "hide": true},
             // nothing to run, or not supported
             {"label": "empty"},
             {"label": "gulp", "type": "gulp", "task": "build", "dependsOn": ["a"]},
             {"command": "echo no label"}
         ]));
-        let listed: Vec<(String, String)> = tasks
-            .iter()
-            .filter_map(to_listed_task)
+        let (hidden, listed): (Vec<Task>, Vec<Task>) =
+            tasks.iter().filter_map(to_listed_task).partition(|task| task.hidden);
+        assert_eq!(hidden.iter().map(|task| task.name.as_str()).collect::<Vec<_>>(), ["hidden"]);
+        let listed: Vec<(String, String)> = listed
+            .into_iter()
             .map(|task| (task.name, task.description))
             .collect();
         let quoted_arg = if cfg!(windows) { "echo x y" } else { "echo \"x y\"" };
@@ -1169,7 +1471,7 @@ mod tests {
     fn test_build_shell_command_line() {
         let args = strings(&["a b", "\"c d\"", "C:\\dir"]);
         assert_eq!(
-            build_shell_command_line(&"echo".into(), "echo", &args),
+            build_shell_command_line(&ShellOptions::default(), &"echo".into(), "echo", &args),
             "echo \"a b\" \"c d\" C:\\dir"
         );
     }

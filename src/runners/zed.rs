@@ -1,5 +1,6 @@
 use crate::command_utils::{
-    append_args, find_program, place_args, run_command_with_env_vars, run_user_command_line, CommandOutput,
+    append_args, append_args_for_shell, find_program, join_args, place_args, run_command_by_custom_shell,
+    run_command_with_env_vars, run_user_command_line, unsupported_args, CommandOutput, CustomShell, ShellKind,
 };
 use crate::common::{parse_editor_tasks, warn_once};
 use crate::errors::KeeperError;
@@ -22,8 +23,45 @@ pub struct Configuration {
     pub env: Option<HashMap<String, String>>,
     /// project root by default
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub shell: Shell,
     pub use_new_terminal: Option<bool>,
     pub allow_concurrent_runs: Option<bool>,
+}
+
+/// Shell to run the task: `"system"`, `{"program": "bash"}`,
+/// or `{"with_arguments": {"program": "bash", "args": ["--login"]}}`
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shell {
+    /// `$SHELL` in Zed, but tk always uses `sh`, see `run_command_by_shell`
+    #[default]
+    System,
+    Program(String),
+    WithArguments {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+}
+
+impl Shell {
+    /// `None` for the default shell. Zed also adds `-i`, but an interactive shell takes over the terminal,
+    /// and tk may run without a terminal, such as in CI.
+    fn custom_shell(&self) -> Option<CustomShell> {
+        let (program, args) = match self {
+            Shell::System => return None,
+            Shell::Program(program) => (program, &[][..]),
+            Shell::WithArguments { program, args } => (program, &args[..]),
+        };
+        let run_command: &[&str] = match ShellKind::of(program) {
+            ShellKind::Cmd => &["/S", "/C"],
+            ShellKind::PowerShell => &["-Command"],
+            ShellKind::Posix | ShellKind::Other => &["-c"],
+        };
+        let args = args.iter().cloned().chain(run_command.iter().map(|arg| arg.to_string())).collect();
+        Some(CustomShell { program: program.clone(), args })
+    }
 }
 
 impl Configuration {
@@ -249,6 +287,17 @@ fn run_configuration(
     }
     let own_args: Vec<&str> = task.args.iter().flatten().map(|s| s.as_str()).collect();
     let has_args = !own_args.is_empty() || !task_args.is_empty();
+    // everything is executed by the given shell, because its startup files may set `PATH` or define functions
+    if let Some(shell) = task.shell.custom_shell() {
+        let kind = shell.kind();
+        let command = if has_args && find_program(&task.command, &task.cwd).is_some() {
+            kind.quote_program(&task.command).ok_or_else(|| unsupported_args(&own_args, &task.command))?
+        } else {
+            task.command.clone()
+        };
+        let command_line = append_args_for_shell(kind, &join_args(kind, &command, &own_args)?, task_args)?;
+        return run_command_by_custom_shell(&Some(shell), &command_line, &task.cwd, &task.env, verbose);
+    }
     // the path of a program may contain spaces, such as that of the project
     if has_args && find_program(&task.command, &task.cwd).is_some() {
         let command_and_args = [&[task.command.as_str()], &own_args[..]].concat();
@@ -295,6 +344,25 @@ mod tests {
         }
         for json in ["[{]", "{}"] {
             assert!(parse_tasks(json).is_err(), "{}", json);
+        }
+    }
+
+    #[test]
+    fn test_custom_shell() {
+        let custom_shell = |shell: serde_json::Value| {
+            let configuration = serde_json::json!({"label": "a", "command": "b", "shell": shell});
+            let configuration: Configuration = serde_json::from_value(configuration).unwrap();
+            configuration.shell.custom_shell().map(|shell| (shell.program, shell.args.join(" ")))
+        };
+        assert_eq!(custom_shell(serde_json::json!("system")), None);
+        for (shell, program, args) in [
+            (serde_json::json!({"program": "/bin/zsh"}), "/bin/zsh", "-c"),
+            (serde_json::json!({"with_arguments": {"program": "bash", "args": ["--login"]}}), "bash", "--login -c"),
+            (serde_json::json!({"with_arguments": {"program": "fish", "title_override": "x"}}), "fish", "-c"),
+            (serde_json::json!({"program": "pwsh"}), "pwsh", "-Command"),
+            (serde_json::json!({"program": "cmd.exe"}), "cmd.exe", "/S /C"),
+        ] {
+            assert_eq!(custom_shell(shell), Some((program.to_owned(), args.to_owned())));
         }
     }
 
