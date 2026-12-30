@@ -65,6 +65,12 @@
 - Gradle: add `start` for the `application` plugin, which runs `gradle run`
 - `tk -r just` without task names lists tasks of the given runner only, as `tk -r just --list`, instead of ignoring `-r` and
   loading all runners
+- **Breaking**: an unknown runner, such as `tk -r unknown --list`, is reported with all supported names, and the exit code is 1,
+  instead of an empty list and 0. `tk -r just --list` without `justfile` displays `No tasks of just found!`. An empty name is
+  the same as unset
+- `tk -r npm install` no longer displays missing commands of other package managers, such as `mix`
+- `tk --summary` and `tk --list --json` display the reason on stderr if tasks can't be listed, such as a syntax error in
+  `justfile` or a missing command, instead of ignoring it. Their stdout and exit code are not changed
 - npm: use pnpm, Yarn or Bun in packages of a monorepo, such as `packages/a`, if the root of the workspace or the Git repository
   uses it, instead of `npm install`, which created `package-lock.json` and changed `node_modules` of the other one. Please
   delete such a `package-lock.json` in the package, otherwise npm is still used

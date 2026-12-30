@@ -122,6 +122,49 @@ fn test_no_command_is_executed_for_other_names() {
     assert_eq!(commands, ["cargo"]);
 }
 
+/// Only the title of package managers was printed, and the exit code was 0
+#[test]
+fn test_unknown_runner_is_reported() {
+    let dir = create_project();
+    for args in [&[][..], &["--list"], &["--list", "--json"], &["--summary"], &["hello"], &["build"]] {
+        let args = [&["-r", "unknown"], args].concat();
+        let (output, commands) = run_tk(dir.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?} {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?} {output:?}");
+        assert!(stderr.starts_with("[tk] unknown runner: unknown\n"), "{args:?} {stderr}");
+        // both task runners and package managers, and names of both kinds are listed only once
+        let names: Vec<&str> = stderr.trim_end().rsplit(": ").next().unwrap().split(", ").collect();
+        for name in ["just", "cargo", "npm", "composer", "poetry"] {
+            assert_eq!(names.iter().filter(|it| **it == name).count(), 1, "{name}: {stderr}");
+        }
+        assert!(commands.is_empty(), "{args:?} {commands:?}");
+    }
+}
+
+/// There is no title without any task below it
+#[test]
+fn test_runner_without_tasks_in_the_project() {
+    let dir = create_project();
+    // a task runner and a package manager, whose files don't exist
+    for name in ["make", "maven"] {
+        let (output, _) = run_tk(dir.path(), &["-r", name, "--list"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("No tasks of {name} found!\n"));
+    }
+}
+
+/// Such as `tk -r "$RUNNER"` in a script
+#[test]
+fn test_empty_runner_is_the_same_as_unset() {
+    let dir = create_project();
+    for args in [&["--list"][..], &["--list", "--json"], &["--summary"]] {
+        let (output, _) = run_tk(dir.path(), &[&["-r", ""], args].concat());
+        let (expected, _) = run_tk(dir.path(), args);
+        assert_eq!(output, expected, "{args:?}");
+    }
+}
+
 #[test]
 fn test_all_runners_are_loaded_by_default() {
     let dir = create_project();

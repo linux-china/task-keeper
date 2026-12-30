@@ -62,6 +62,29 @@ fn test_go() {
     }
 }
 
+/// Missing commands of other package managers don't matter if one is given by `--runner`
+#[test]
+fn test_only_given_manager_is_checked() {
+    // `mix` is not installed
+    let dir = create_project(&["go.mod", "main.go", "mix.exs"], &["go"]);
+    let problem = "command not available for mix.exs";
+    let (code, stdout) = run_tk(dir.path(), &["-r", "go", "build"]);
+    assert_eq!((code, stdout.as_str()), (0, "[tk] execute build from go\ngo executed: build\n"));
+    // it's still reported without `--runner`, and for mix itself
+    let (code, stdout) = run_tk(dir.path(), &["build"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains(problem), "{stdout}");
+    let output = tk_command(dir.path(), &["-r", "mix", "build"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains(problem), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("mix manager not available"), "{output:?}");
+    // `Cargo.toml` doesn't exist, and `mix` is not the reason
+    let output = tk_command(dir.path(), &["-r", "cargo", "build"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cargo manager not available"), "{output:?}");
+}
+
 /// `go build` and `go get -u` fail without Go files in the current directory, such as only `cmd/app/main.go`.
 #[test]
 fn test_go_packages_in_subdirectories() {

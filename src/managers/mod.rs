@@ -249,12 +249,17 @@ pub fn warn_ignored_wrapper(wrapper: &str) {
     }
 }
 
-fn available_managers() -> impl Iterator<Item = &'static Manager> {
-    MANAGERS.iter().filter(|manager| (manager.is_available)())
+/// Available managers, or only the given one if `runner` is not empty. Others are not checked at all, so their
+/// problems are not displayed.
+fn available_managers(runner: &str) -> impl Iterator<Item = &'static Manager> {
+    MANAGERS
+        .iter()
+        .filter(move |manager| runner.is_empty() || manager.name == runner)
+        .filter(|manager| (manager.is_available)())
 }
 
-pub fn get_available_managers() -> Vec<String> {
-    available_managers().map(|manager| manager.name.to_owned()).collect()
+pub fn get_available_managers(runner: &str) -> Vec<String> {
+    available_managers(runner).map(|manager| manager.name.to_owned()).collect()
 }
 
 pub fn get_manager_file_name(runner: &str) -> &'static str {
@@ -361,7 +366,7 @@ pub fn find_tasks(
     task_name: &str,
 ) -> Result<Vec<(&'static str, ManagerTask)>, Report<KeeperError>> {
     let mut queue: Vec<(&'static str, ManagerTask)> = vec![];
-    for manager in available_managers() {
+    for manager in available_managers(runner) {
         match manager.describe_missing_tool() {
             None => queue.push((manager.name, manager.run_task)),
             Some(problem) => {
@@ -373,20 +378,15 @@ pub fn find_tasks(
         }
     }
     if queue.is_empty() {
+        if !runner.is_empty() {
+            return Err(KeeperError::FailedToRunTasks(format!("{} manager not available", runner)).into_report());
+        }
         // no manager found
         println!("{}", "[tk] no available manager detected".bold().red());
         return Ok(vec![]);
     }
-    if !runner.is_empty() && !queue.iter().any(|(manager, _)| *manager == runner) {
-        return Err(KeeperError::FailedToRunTasks(format!(
-            "{} manager not available",
-            runner
-        ))
-        .into_report());
-    }
     Ok(queue
         .into_iter()
-        .filter(|(manager, _)| runner.is_empty() || *manager == runner)
         .filter(|(manager, _)| get_manager_command_map(manager).contains_key(task_name))
         .collect())
 }
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn test_find_tasks_in_listed_order() {
         // tests run in a project with package.json and Cargo.toml
-        let listed = get_available_managers();
+        let listed = get_available_managers("");
         for task_name in COMMANDS {
             let found = find_tasks("", task_name)
                 .unwrap()

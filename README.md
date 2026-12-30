@@ -32,7 +32,8 @@ such as `Apache Maven`, `Gradle`, `Cargo` and `npm` etc.
 After installation, execute `tk --help` for usage. Some commands as following:
 
 * list tasks: `tk --list`
-* list tasks as JSON for IDE plugins or scripts: `tk --list --json`
+* list tasks as JSON for IDE plugins or scripts: `tk --list --json`. If tasks of a runner can't be listed, such as for a syntax
+  error in `justfile`, the reason is printed to stderr, and the exit code is still 0. So is `tk --summary`, which lists names only
 * execute task: `tk task_name`
 
 `tk task_name` lists tasks of all task runners first, because the task is executed by each runner that has it. Some runners

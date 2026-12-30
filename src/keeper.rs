@@ -30,6 +30,24 @@ pub struct RunnerTasks {
     pub failed_runners: Vec<&'static str>,
 }
 
+/// Where errors are displayed if tasks of a runner can't be listed
+#[derive(Clone, Copy)]
+pub enum ErrorOutput {
+    Stdout,
+    /// for `--summary` and `--json`, whose stdout is read by scripts
+    Stderr,
+}
+
+impl ErrorOutput {
+    fn print(self, error: &str) {
+        let message = format!("[tk] {}", error).bold().red();
+        match self {
+            ErrorOutput::Stdout => println!("{}", message),
+            ErrorOutput::Stderr => eprintln!("{}", message),
+        }
+    }
+}
+
 /// Task of package managers that continues with the other managers after a failure. npm, pnpm, Yarn 1, Bundler
 /// and Hex exit with 1 if there are outdated dependencies, and it can't be told from an error.
 const OUTDATED: &str = "outdated";
@@ -43,7 +61,7 @@ pub fn run_tasks(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
-    let runner_tasks = list_all_runner_tasks(cli_runner, true)?;
+    let runner_tasks = list_all_runner_tasks(cli_runner, ErrorOutput::Stdout)?;
     let targets = find_all_targets(cli_runner, target_task_names, &runner_tasks)?;
     let several_managers = targets.iter().filter(|(task_name, _)| *task_name == OUTDATED).count() > 1;
     let mut outdated_failure = None;
@@ -197,7 +215,7 @@ pub fn run_runner_task(
 /// The command may be slow, e.g. it compiles the project first, so all of them are executed at the same time.
 pub fn list_all_runner_tasks(
     cli_runner: &str,
-    error_display: bool,
+    error_output: ErrorOutput,
 ) -> Result<RunnerTasks, KeeperError> {
     let mut runner_tasks = RunnerTasks::default();
     thread::scope(|scope| {
@@ -218,12 +236,9 @@ pub fn list_all_runner_tasks(
                     if result.is_err() {
                         runner_tasks.failed_runners.push(runner);
                     }
-                    insert_runner_tasks(&mut runner_tasks.tasks, runner, result, error_display);
+                    insert_runner_tasks(&mut runner_tasks.tasks, runner, result, error_output);
                 }
-                Err(problem) if error_display => {
-                    println!("{}", format!("[tk] {}", problem).bold().red())
-                }
-                Err(_) => {}
+                Err(problem) => error_output.print(&problem),
             }
         }
     });
@@ -237,9 +252,9 @@ pub fn list_all_runner_tasks(
 /// List tasks to be displayed. Hidden tasks are excluded, but they can still be executed by name.
 pub fn list_visible_runner_tasks(
     cli_runner: &str,
-    error_display: bool,
+    error_output: ErrorOutput,
 ) -> Result<HashMap<String, Vec<Task>>, KeeperError> {
-    let mut all_tasks = list_all_runner_tasks(cli_runner, error_display)?.tasks;
+    let mut all_tasks = list_all_runner_tasks(cli_runner, error_output)?.tasks;
     all_tasks.retain(|_, tasks| {
         tasks.retain(|task| !task.hidden);
         !tasks.is_empty()
@@ -255,7 +270,7 @@ fn insert_runner_tasks<E: std::fmt::Display>(
     all_tasks: &mut HashMap<String, Vec<Task>>,
     runner: &str,
     result: Result<Vec<Task>, E>,
-    error_display: bool,
+    error_output: ErrorOutput,
 ) {
     match result {
         Ok(mut runner_tasks) => {
@@ -265,11 +280,7 @@ fn insert_runner_tasks<E: std::fmt::Display>(
                 all_tasks.insert(runner.to_string(), runner_tasks);
             }
         }
-        Err(err) => {
-            if error_display {
-                println!("{}", format!("[tk] {:#}", err).bold().red());
-            }
-        }
+        Err(err) => error_output.print(&format!("{:#}", err)),
     }
 }
 
@@ -286,7 +297,7 @@ mod tests {
             task!("deploy", "make", "second"),
         ];
         let mut all_tasks = HashMap::new();
-        insert_runner_tasks(&mut all_tasks, "make", Ok::<_, KeeperError>(tasks), false);
+        insert_runner_tasks(&mut all_tasks, "make", Ok::<_, KeeperError>(tasks), ErrorOutput::Stdout);
         let tasks = all_tasks["make"]
             .iter()
             .map(|task| (task.name.as_str(), task.description.as_str()))

@@ -83,11 +83,38 @@ fn test_reason_is_displayed() {
         let output = run_tk(dir.path(), &["hello"]);
         assert!(output.status.success(), "{command}: {output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("hello from procfile"), "{command}: {output:?}");
-        // and machine-readable outputs are not changed
-        let output = run_tk(dir.path(), &["--summary"]);
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "hello\n", "{command}");
-        let output = run_tk(dir.path(), &["--list", "--json"]);
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+        // and machine-readable outputs are not changed, because the reason is on stderr
+        let summary = run_tk(dir.path(), &["--summary"]);
+        assert_eq!(String::from_utf8_lossy(&summary.stdout), "hello\n", "{command}");
+        let json = run_tk(dir.path(), &["--list", "--json"]);
+        serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap();
+        for output in [summary, json] {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{command}: {output:?}");
+            assert_eq!(stderr.matches("TK-100503: failed to list tasks by ").count(), 1, "{command}: {stderr}");
+            assert!(stderr.contains(reason), "{command}: {stderr}");
+        }
+    }
+}
+
+/// `--list` displays it on stdout, and `--summary` and `--json` ignored it
+#[test]
+fn test_missing_command_is_displayed_on_stderr() {
+    // `ant` is not installed
+    let dir = create_project(&[("build.xml", "<project/>")], "fake-bin/just", "", "", 0);
+    for args in [&["--summary"][..], &["--list", "--json"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tk"))
+            .args(args)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("PATH", dir.path().join("fake-bin"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?} {output:?}");
+        assert!(stderr.contains("ant(https://ant.apache.org/) command not available for build.xml"), "{args:?} {stderr}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("[tk]"), "{args:?} {output:?}");
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::app::{build_app, get_direct_command};
 use crate::common::notification::{init_notification, send_notification};
 use crate::errors::KeeperError;
-use crate::keeper::{list_visible_runner_tasks, run_tasks};
+use crate::keeper::{list_visible_runner_tasks, run_tasks, ErrorOutput};
 use crate::models::TaskContext;
 use crate::polyglot::PATH_SEPARATOR;
 use crate::runners::justfile::init_justfile;
@@ -43,14 +43,17 @@ fn main() {
     let matches = app.get_matches();
     let verbose = matches.get_flag("verbose");
     let no_dotenv = matches.get_flag("no-dotenv");
-    // runner
-    let task_runner = matches.get_one::<String>("runner");
+    // runner, and an empty name is the same as unset
+    let task_runner = matches.get_one::<String>("runner").filter(|runner| !runner.is_empty());
+    if let Some(runner) = task_runner {
+        check_runner_name(runner);
+    }
 
     // summary to list all task names
     if matches.get_flag("summary") {
         reset_path_env();
         let mut task_names: BTreeSet<String> = BTreeSet::new();
-        let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), false);
+        let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), ErrorOutput::Stderr);
         if let Ok(tasks_hashmap) = all_tasks {
             RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
                 if let Some(tasks) = tasks_hashmap.get(runner) {
@@ -243,6 +246,22 @@ fn main() {
     list_tasks(task_runner);
 }
 
+/// Exit with 1 if `--runner` is neither a task runner nor a package manager, such as a typo.
+fn check_runner_name(name: &str) {
+    let mut names: Vec<&str> = RUNNERS.iter().map(|runner| runner.name).collect();
+    for manager in managers::MANAGERS {
+        // npm, composer and poetry are both
+        if !names.contains(&manager.name) {
+            names.push(manager.name);
+        }
+    }
+    if !names.contains(&name) {
+        eprintln!("{}", format!("[tk] unknown runner: {}", name).bold().red());
+        eprintln!("Supported runners: {}", names.join(", "));
+        std::process::exit(1);
+    }
+}
+
 /// Add directories of the project to PATH, such as `node_modules/.bin`.
 ///
 /// Task runners are often installed in the project only, so it's required to run tasks, and also
@@ -282,7 +301,7 @@ fn reset_path_env() {
 
 fn list_tasks(task_runner: Option<&String>) {
     let mut task_found = false;
-    let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), true);
+    let all_tasks = list_visible_runner_tasks(task_runner.map_or("", String::as_str), ErrorOutput::Stdout);
     if let Ok(tasks_hashmap) = all_tasks {
         if !tasks_hashmap.is_empty() {
             task_found = true;
@@ -319,7 +338,7 @@ fn list_tasks(task_runner: Option<&String>) {
             });
         }
     }
-    let managers = managers::get_available_managers();
+    let managers = managers::get_available_managers(task_runner.map_or("", String::as_str));
     if !managers.is_empty() {
         task_found = true;
         println!(
@@ -327,54 +346,51 @@ fn list_tasks(task_runner: Option<&String>) {
             "Available project/package management tools:".bold().green()
         );
         managers.into_iter().for_each(|manager_name| {
-            if task_runner.is_none() || task_runner.unwrap() == &manager_name {
-                if manager_name == "npm" {
-                    let package_json = common::parse_package_json().unwrap_or_default();
-                    let package_command = common::get_npm_command(&package_json);
-                    println!(
-                        "{}",
-                        format!(
-                            "  {}: {} - {}",
-                            package_command,
-                            managers::get_manager_file_name(&manager_name),
-                            managers::get_manager_web_url(&manager_name)
-                        )
-                        .bold()
-                        .blue()
-                    );
-                } else {
-                    println!(
-                        "{}",
-                        format!(
-                            "  {}: {} - {}",
-                            manager_name,
-                            managers::get_manager_file_name(&manager_name),
-                            managers::get_manager_web_url(&manager_name)
-                        )
-                        .bold()
-                        .blue()
-                    );
-                }
-                let task_command_map = managers::get_manager_command_map(&manager_name);
-                if !task_command_map.is_empty() {
-                    task_command_map
-                        .into_iter()
-                        .for_each(|(task_name, command_line)| {
-                            if &task_name != "init" {
-                                println!("    -- {} : {}", task_name.bold(), command_line);
-                            }
-                        });
-                }
+            if manager_name == "npm" {
+                let package_json = common::parse_package_json().unwrap_or_default();
+                let package_command = common::get_npm_command(&package_json);
+                println!(
+                    "{}",
+                    format!(
+                        "  {}: {} - {}",
+                        package_command,
+                        managers::get_manager_file_name(&manager_name),
+                        managers::get_manager_web_url(&manager_name)
+                    )
+                    .bold()
+                    .blue()
+                );
+            } else {
+                println!(
+                    "{}",
+                    format!(
+                        "  {}: {} - {}",
+                        manager_name,
+                        managers::get_manager_file_name(&manager_name),
+                        managers::get_manager_web_url(&manager_name)
+                    )
+                    .bold()
+                    .blue()
+                );
+            }
+            let task_command_map = managers::get_manager_command_map(&manager_name);
+            if !task_command_map.is_empty() {
+                task_command_map
+                    .into_iter()
+                    .for_each(|(task_name, command_line)| {
+                        if &task_name != "init" {
+                            println!("    -- {} : {}", task_name.bold(), command_line);
+                        }
+                    });
             }
         });
     }
     if !task_found {
-        println!(
-            "{}",
-            "No task runner or project management tool found!"
-                .bold()
-                .red()
-        );
+        let message = match task_runner {
+            Some(runner) => format!("No tasks of {} found!", runner),
+            None => "No task runner or project management tool found!".to_owned(),
+        };
+        println!("{}", message.bold().red());
     }
 }
 
@@ -389,8 +405,9 @@ fn get_task_command_line(runner: &str, task_name: &str) -> String {
 /// list tasks as machine-readable JSON, for IDE plugins or fzf integration
 fn list_tasks_json(task_runner: Option<&String>) {
     let mut runners_json: Vec<serde_json::Value> = vec![];
-    // errors are not displayed, otherwise stdout would not be valid JSON
-    if let Ok(tasks_hashmap) = list_visible_runner_tasks(task_runner.map_or("", String::as_str), false) {
+    let runner_name = task_runner.map_or("", String::as_str);
+    // errors are displayed on stderr, otherwise stdout would not be valid JSON
+    if let Ok(tasks_hashmap) = list_visible_runner_tasks(runner_name, ErrorOutput::Stderr) {
         RUNNERS.iter().map(|runner| runner.name).for_each(|runner| {
             if task_runner.is_none() || task_runner.unwrap() == runner {
                 if let Some(tasks) = tasks_hashmap.get(runner) {
@@ -417,34 +434,32 @@ fn list_tasks_json(task_runner: Option<&String>) {
         });
     }
     let mut managers_json: Vec<serde_json::Value> = vec![];
-    managers::get_available_managers()
+    managers::get_available_managers(runner_name)
         .into_iter()
         .for_each(|manager_name| {
-            if task_runner.is_none() || task_runner.unwrap() == &manager_name {
-                let tool = if manager_name == "npm" {
-                    let package_json = common::parse_package_json().unwrap_or_default();
-                    common::get_npm_command(&package_json).to_string()
-                } else {
-                    manager_name.clone()
-                };
-                let tasks_json: Vec<serde_json::Value> = managers::get_manager_command_map(&manager_name)
-                    .into_iter()
-                    .filter(|(task_name, _)| task_name != "init")
-                    .map(|(task_name, command_line)| {
-                        serde_json::json!({
-                            "name": task_name,
-                            "command": command_line,
-                        })
+            let tool = if manager_name == "npm" {
+                let package_json = common::parse_package_json().unwrap_or_default();
+                common::get_npm_command(&package_json).to_string()
+            } else {
+                manager_name.clone()
+            };
+            let tasks_json: Vec<serde_json::Value> = managers::get_manager_command_map(&manager_name)
+                .into_iter()
+                .filter(|(task_name, _)| task_name != "init")
+                .map(|(task_name, command_line)| {
+                    serde_json::json!({
+                        "name": task_name,
+                        "command": command_line,
                     })
-                    .collect();
-                managers_json.push(serde_json::json!({
-                    "name": manager_name,
-                    "tool": tool,
-                    "file": managers::get_manager_file_name(&manager_name),
-                    "url": managers::get_manager_web_url(&manager_name),
-                    "tasks": tasks_json,
-                }));
-            }
+                })
+                .collect();
+            managers_json.push(serde_json::json!({
+                "name": manager_name,
+                "tool": tool,
+                "file": managers::get_manager_file_name(&manager_name),
+                "url": managers::get_manager_web_url(&manager_name),
+                "tasks": tasks_json,
+            }));
         });
     let output = serde_json::json!({
         "runners": runners_json,
