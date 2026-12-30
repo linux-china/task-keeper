@@ -20,6 +20,11 @@
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
+- VS Code tasks: `cargo` tasks of rust-analyzer, such as `{"type": "cargo", "command": "test"}`, run `cargo test`. `command` was
+  executed as a program, so it ran `/usr/bin/test`, which may succeed without running any tests
+- **Breaking**: VS Code tasks of unknown types, such as `{"type": "deno", "command": "test"}`, are no longer listed, and fail
+  with the reason if they are executed, because `command` may not be a program. `shell`, `process`, `npm`, `cargo`, `cppbuild`
+  and tasks without `type` are supported
 - VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
   longer hides the others
 - VS Code tasks: support `options` of all tasks at the top level of `tasks.json`, such as `cwd` and `env`, instead of ignoring

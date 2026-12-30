@@ -208,6 +208,58 @@ fn test_npm_scripts() {
     );
 }
 
+/// `command` was executed as a program, so `cargo test` of rust-analyzer ran `/usr/bin/test --all`, which succeeds.
+#[test]
+fn test_cargo_tasks() {
+    let project = create_project(serde_json::json!([
+        {"label": "rust: cargo build", "type": "cargo", "command": "build", "problemMatcher": ["$rustc"]},
+        {"label": "rust: cargo test", "type": "cargo", "command": "test", "args": ["--all"], "env": {"NAME": "env"}},
+        {"label": "all", "type": "shell", "command": "echo done", "dependsOn": ["rust: cargo build"]}
+    ]));
+    let dir = project.path();
+    let cargo = dir.join("fake/cargo");
+    std::fs::write(&cargo, "#!/bin/sh\necho cargo \"$@\" $NAME\n").unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (args, expected) in [
+        (&["rust: cargo build"][..], "cargo build\n"),
+        (&["rust: cargo test"], "cargo test --all env\n"),
+        (&["rust: cargo test", "-", "a b"], "cargo test --all a b env\n"),
+        (&["all"], "[tk] execute rust: cargo build from vscode\ncargo build\ndone\n"),
+    ] {
+        assert_eq!(task_output(&run(dir, args)), expected, "{args:?}");
+    }
+}
+
+/// It's unknown whether `command` is a program, and the package manager should not be used instead.
+#[test]
+fn test_unsupported_type_is_refused() {
+    let project = create_project(serde_json::json!([
+        {"label": "build", "type": "unknown", "command": "touch", "args": ["executed"]},
+        {"label": "all", "dependsOn": ["first", "build"], "dependsOrder": "sequence"},
+        {"label": "first", "type": "shell", "command": "touch executed"}
+    ]));
+    let dir = project.path();
+    std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+    let cargo = dir.join("fake/cargo");
+    std::fs::write(&cargo, "#!/bin/sh\ntouch executed\n").unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(listed_names(&run(dir, &["--list", "--json"])), ["all", "first"]);
+    for args in [&["build"][..], &["-r", "vscode", "build"], &["-r", "vscode", "all"]] {
+        let output = command(dir, env!("CARGO_BIN_EXE_tk")).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        let message = "type 'unknown' of vscode task 'build' is not supported";
+        assert!(stderr(&output).contains(message), "{args:?}: {output:?}");
+        assert!(!dir.join("executed").exists(), "{args:?}: {output:?}");
+    }
+}
+
+/// Task names in the output of `--list --json`
+fn listed_names(output: &Output) -> Vec<String> {
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tasks = json["runners"][0]["tasks"].as_array().unwrap();
+    tasks.iter().map(|task| task["name"].as_str().unwrap().to_owned()).collect()
+}
+
 /// Output of the task, without the line printed by tk
 fn task_output(output: &Output) -> String {
     assert!(output.status.success(), "{:?}", output);
@@ -308,14 +360,7 @@ fn test_list_with_unsupported_task() {
         {"type": "npm", "script": "build"}
     ]));
     let output = run(project.path(), &["--list", "--json"]);
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let names: Vec<&str> = json["runners"][0]["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|task| task["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["all", "a", "npm: build"]);
+    assert_eq!(listed_names(&output), ["all", "a", "npm: build"]);
     assert_eq!(stderr(&output).matches("task 'bad' of .vscode/tasks.json is ignored").count(), 1, "{:?}", output);
 }
 

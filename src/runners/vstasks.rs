@@ -392,6 +392,8 @@ struct VSTask {
     // script of `npm` task, and directory of its package.json
     script: Option<String>,
     path: Option<String>,
+    /// environment variables of `cargo` task. It's not checked, because other types don't have it
+    env: Option<serde_json::Value>,
     depends_on: Option<DependsOn>,
     depends_order: Option<String>,
     is_background: Option<bool>,
@@ -443,6 +445,15 @@ impl VSTask {
         self.task_type.as_deref() == Some("shell")
     }
 
+    /// Whether tk knows how to run `command`. Types are defined by extensions, and `command` is not always a program:
+    /// `test` of a `cargo` task is `cargo test`, not `/usr/bin/test`. So it's never executed for unknown types.
+    fn is_supported(&self) -> bool {
+        match self.task_type.as_deref() {
+            None | Some("shell" | "process" | "cppbuild" | "cargo") => true,
+            _ => self.npm_script().is_some(),
+        }
+    }
+
     fn dependencies(&self) -> &[Dependency] {
         match &self.depends_on {
             Some(DependsOn::Many(dependencies)) => dependencies,
@@ -464,12 +475,15 @@ impl VSTask {
 
     /// Configuration for the current platform, merged like VS Code: platform-specific `command`, `args`
     /// and `cwd` replace those of the task, and `env` is merged by variable name. Global options are used
-    /// for the missing ones, but not for npm tasks.
+    /// for the missing ones. Neither is used by npm and cargo tasks, which are defined by extensions.
     fn effective_config(&self) -> PlatformConfig {
         if let Some(script) = self.npm_script() {
             // the package manager is the one of the workspace, even if the script is in another directory
             let package_manager = get_npm_command(&parse_package_json().unwrap_or_default());
             return self.npm_config(script, package_manager);
+        }
+        if self.task_type.as_deref() == Some("cargo") {
+            return self.cargo_config();
         }
         let mut config = PlatformConfig {
             command: self.command.clone(),
@@ -497,6 +511,31 @@ impl VSTask {
         PlatformConfig {
             command: Some(package_manager.into()),
             args: Some(args.into_iter().map(CommandString::from).collect()),
+            options: Some(options),
+        }
+    }
+
+    /// `cargo <command> <args>`, as executed by rust-analyzer. Its `env` is overridden by that of `options`.
+    fn cargo_config(&self) -> PlatformConfig {
+        let env_vars = self.env.as_ref().and_then(serde_json::Value::as_object).map(|vars| {
+            vars.iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        serde_json::Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    (name.clone(), value)
+                })
+                .collect()
+        });
+        let mut options = CommandOptions { env: env_vars, ..Default::default() };
+        if let Some(task_options) = &self.options {
+            options.assign(task_options);
+        }
+        PlatformConfig {
+            command: self.command.as_ref().map(|_| "cargo".into()),
+            args: Some(self.command.iter().chain(self.args.iter().flatten()).cloned().collect()),
             options: Some(options),
         }
     }
@@ -614,9 +653,10 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     Ok(parse_tasks_json()?.iter().filter_map(to_listed_task).collect())
 }
 
-/// Tasks without label or command are skipped, except compound tasks.
+/// Tasks without label or command are skipped, except compound tasks. Those with a command of an unsupported type are
+/// hidden instead, so `tk build` fails with the reason, and doesn't run `build` of the package manager.
 fn to_listed_task(task: &VSTask) -> Option<Task> {
-    let hidden = task.hide.unwrap_or(false);
+    let hidden = task.hide.unwrap_or(false) || !task.is_supported();
     describe_task(task).map(|listed_task| Task { hidden, ..listed_task })
 }
 
@@ -744,6 +784,17 @@ impl TaskCommand {
                 task.task_type.as_deref().unwrap_or("process")
             )));
         };
+        if !task.is_supported() {
+            return Err(failed_to_run(match task.task_type.as_deref() {
+                Some("npm") => format!("no script for vscode task '{}' of type 'npm'", label),
+                task_type => format!(
+                    "type '{}' of vscode task '{}' is not supported, and '{}' may not be a program",
+                    task_type.unwrap_or_default(),
+                    label,
+                    command.value
+                ),
+            }));
+        }
         let resolve = |value: &str| resolve_variables(value, workspace_folder);
         let resolve_string = |command_string: &CommandString| {
             Ok(CommandString {
@@ -1354,6 +1405,61 @@ mod tests {
         assert_eq!(configs[1].options.as_ref().unwrap().env.as_ref().unwrap()["A"], "1");
     }
 
+    /// `command` is a subcommand of cargo, see `targetToExecution` of rust-analyzer
+    #[test]
+    fn test_cargo_tasks() {
+        let platform = serde_json::json!({"command": "clean"});
+        let (tasks, errors) = parse_tasks(
+            &serde_json::json!({
+                "options": {"cwd": "global", "env": {"GLOBAL": "1"}},
+                "tasks": [
+                    {"label": "test", "type": "cargo", "command": "test", "args": ["--all", "a b"],
+                        "windows": platform, "linux": platform, "osx": platform},
+                    {"label": "env", "type": "cargo", "command": "build", "env": {"A": "env", "B": "env", "C": 1, "D": null},
+                        "options": {"cwd": "api", "env": {"B": "options"}}},
+                    {"label": "no command", "type": "cargo", "dependsOn": ["test"]},
+                    // `env` is only for cargo
+                    {"label": "shell", "type": "shell", "command": "echo", "env": ["ignored"]}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(errors.is_empty(), "{:?}", errors);
+        let config = tasks[0].effective_config();
+        assert_eq!(config.command, Some("cargo".into()));
+        assert_eq!(config.args, Some(strings(&["test", "--all", "a b"])));
+        assert_eq!(config.options, Some(CommandOptions::default()));
+        let options = tasks[1].effective_config().options.unwrap();
+        assert_eq!(options.cwd.as_deref(), Some("api"));
+        let expected = [("A", "env"), ("B", "options"), ("C", "1"), ("D", "")];
+        assert_eq!(options.env.unwrap(), expected.map(|(name, value)| (name.to_owned(), value.to_owned())).into());
+        assert!(plan(&tasks, "no command").unwrap_err().contains("no command for vscode task 'no command' of type 'cargo'"));
+        assert_eq!(tasks[3].effective_config().options.unwrap().env.unwrap()["GLOBAL"], "1");
+    }
+
+    #[test]
+    fn test_unsupported_types() {
+        let tasks = parse(serde_json::json!([
+            {"label": "cpp", "type": "cppbuild", "command": "/usr/bin/gcc", "args": ["-g"]},
+            {"label": "unknown", "type": "deno", "command": "test"},
+            {"label": "npm", "type": "npm", "command": "install"},
+            {"label": "all", "dependsOn": ["cpp", "unknown"]}
+        ]));
+        let visible: Vec<String> =
+            tasks.iter().filter_map(to_listed_task).filter(|task| !task.hidden).map(|task| task.name).collect();
+        assert_eq!(visible, ["cpp", "all"]);
+        assert!(plan(&tasks, "cpp").is_ok());
+        for (label, message) in [
+            ("unknown", "type 'deno' of vscode task 'unknown' is not supported"),
+            ("npm", "no script for vscode task 'npm' of type 'npm'"),
+            ("all", "type 'deno' of vscode task 'unknown' is not supported"),
+        ] {
+            let error = plan(&tasks, label).unwrap_err();
+            assert!(error.contains(message), "{}: {}", label, error);
+        }
+    }
+
     #[test]
     fn test_listed_tasks() {
         let tasks = parse(serde_json::json!([
@@ -1361,6 +1467,7 @@ mod tests {
             {"label": "one", "type": "shell", "dependsOn": "a"},
             {"label": "a", "type": "shell", "command": "echo", "args": [{"value": "x y", "quoting": "weak"}]},
             {"label": "default type", "command": "echo hi"},
+            {"label": "rust: cargo test", "type": "cargo", "command": "test", "args": ["--all"]},
             // it can be executed by name
             {"label": "hidden", "command": "echo hi", "hide": true},
             // nothing to run, or not supported
@@ -1381,6 +1488,7 @@ mod tests {
             ("one", "dependsOn: a"),
             ("a", quoted_arg),
             ("default type", "echo hi"),
+            ("rust: cargo test", "cargo test --all"),
         ];
         assert_eq!(listed, expected.map(|(name, description)| (name.to_owned(), description.to_owned())));
     }
