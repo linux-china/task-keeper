@@ -144,9 +144,9 @@ fn parse_script_cmd(toml_value: &Value, env_vars: EnvVars) -> Option<Script> {
 }
 
 /// Environment variables for the script's process only, so they never leak into the next tasks:
-/// variables from `env-file`, overridden by `env`, the same as rye.
+/// variables from `env`, overridden by `env-file`, the same as `load_env_vars` of rye.
 fn script_env_vars(env_vars: &EnvVars, env_file: &EnvFile) -> Result<Option<EnvVars>, Report<KeeperError>> {
-    let mut all_env_vars = EnvVars::new();
+    let mut all_env_vars = env_vars.clone();
     if let Some(env_file_path) = env_file {
         let env_file_path = std::env::current_dir()
             .map(|dir| dir.join(env_file_path))
@@ -156,7 +156,6 @@ fn script_env_vars(env_vars: &EnvVars, env_file: &EnvFile) -> Result<Option<EnvV
         )?;
         all_env_vars.extend(entries);
     }
-    all_env_vars.extend(env_vars.iter().map(|(k, v)| (k.clone(), v.clone())));
     Ok(if all_env_vars.is_empty() { None } else { Some(all_env_vars) })
 }
 
@@ -371,12 +370,16 @@ serve = { cmd = "flask run", env-file = ".env.dev", env = { PORT = "8000" } }
         let dir = tempfile::tempdir().unwrap();
         let env_file = dir.path().join(".env.test");
         std::fs::write(&env_file, "FROM_FILE=file\nPORT=1\n").unwrap();
-        let env_vars = EnvVars::from([("PORT".to_owned(), "8000".to_owned())]);
+        let env_vars = EnvVars::from([
+            ("PORT".to_owned(), "8000".to_owned()),
+            ("FROM_ENV".to_owned(), "env".to_owned()),
+        ]);
         // an absolute path is kept by `join`
         let all_env_vars = script_env_vars(&env_vars, &Some(env_file)).unwrap().unwrap();
         assert_eq!(all_env_vars.get("FROM_FILE").map(String::as_str), Some("file"));
-        // `env` overrides the env file
-        assert_eq!(all_env_vars.get("PORT").map(String::as_str), Some("8000"));
+        // the env file overrides `env`, and other variables of `env` are kept
+        assert_eq!(all_env_vars.get("PORT").map(String::as_str), Some("1"));
+        assert_eq!(all_env_vars.get("FROM_ENV").map(String::as_str), Some("env"));
         // nothing is set on tk's own process
         assert!(std::env::var("FROM_FILE").is_err());
         assert!(script_env_vars(&EnvVars::new(), &None).unwrap().is_none());

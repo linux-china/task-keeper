@@ -96,6 +96,24 @@ fn test_env_of_rye_scripts() {
     assert!(stderr(&output).contains(reason), "{output:?}");
 }
 
+/// `env` had priority over `env-file`, unlike rye
+#[test]
+fn test_env_file_of_rye_scripts_overrides_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let env_file = dir.path().join("my.env");
+    std::fs::write(&env_file, "BOTH=file\nFILE=file\n").unwrap();
+    let pyproject = format!(
+        "[tool.rye.scripts]\nserve = {{ cmd = ['sh', '-c', 'echo $BOTH $FILE $ENV'], env-file = '{}', \
+            env = {{ BOTH = 'env', ENV = 'env' }} }}\nall = {{ chain = ['serve'] }}\n",
+        env_file.display()
+    );
+    for script in ["serve", "all"] {
+        let output = run_tk(&pyproject, &["uv"], &[script]);
+        assert!(output.status.success(), "{script} {output:?}");
+        assert!(stdout(&output).ends_with("\nfile file env\n"), "{script} {output:?}");
+    }
+}
+
 /// Descriptions were TOML values, such as `"Say hi"` with quotes, and `""` for `shell`
 #[test]
 fn test_descriptions_and_private_tasks_of_poe() {
