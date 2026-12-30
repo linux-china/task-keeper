@@ -8,7 +8,7 @@ use error_stack::{IntoReport, Report, ResultExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use toml::Value;
-use which::which;
+use which::{which, which_in};
 
 /// implement feature from https://rye.astral.sh/guide/pyproject/#toolryescripts
 pub fn is_available() -> bool {
@@ -40,7 +40,8 @@ pub fn run_task(
     let project = PyProjectToml::get_default_project()
         .change_context(KeeperError::FailedToRunTasks("failed to parse pyproject.toml".to_owned()))?;
     let script = find_script(&project, task)?;
-    invoke_script(&project, &script, &[task.to_owned()], task_args, global_args, verbose)
+    check_script(&project, &script, &[task.to_owned()])?;
+    invoke_script(&project, &script, task_args, global_args, verbose)
 }
 
 /// Find script by name from `[tool.rye.scripts]`
@@ -50,6 +51,46 @@ fn find_script(pyproject: &PyProjectToml, script_name: &str) -> Result<Script, R
         .ok_or_else(|| KeeperError::TaskNotFound(script_name.to_owned()).into_report())?;
     get_script_cmd(&script_value)
         .map_err(|reason| script_error(&format!("invalid script definition: {}, {}", script_name, reason)))
+}
+
+/// Find the script executed by an item of a chain: that in `[tool.rye.scripts]`, or a command in the virtual environment,
+/// such as `ruff check`. If both have the name, rye executes the latter, but the former is what tk lists by the name.
+fn find_chained_script(pyproject: &PyProjectToml, command: &[String]) -> Result<Script, Report<KeeperError>> {
+    let script_name = command.first().ok_or_else(|| script_error("empty command in chain"))?;
+    if pyproject.get_uv_script(script_name).is_some() {
+        return find_script(pyproject, script_name);
+    }
+    let venv_bin = pyproject.venv_bin_path();
+    // with the extension on Windows, such as `ruff.exe`
+    which_in(script_name, Some(&venv_bin), &venv_bin).map(Script::External).map_err(|_| {
+        script_error(&format!(
+            "`{}` in chain is neither in [tool.rye.scripts] nor in {}",
+            script_name,
+            venv_bin.display()
+        ))
+    })
+}
+
+/// Check all scripts of a chain before the first one is executed, otherwise it stops halfway because of a typo.
+///
+/// `chain` holds the names of the scripts, from the outermost one to the given one, to detect a recursive chain.
+fn check_script(pyproject: &PyProjectToml, script: &Script, chain: &[String]) -> Result<(), Report<KeeperError>> {
+    match script {
+        Script::Call(entry, ..) => call_args(entry, &[], &[]).map(|_| ()),
+        Script::Cmd(args, ..) if args.is_empty() => Err(script_error("script has no arguments")),
+        Script::Cmd(..) | Script::External(_) => Ok(()),
+        Script::Chain(commands) if commands.is_empty() => {
+            Err(script_error("Please supply at least one command to chain"))
+        }
+        Script::Chain(commands) => commands.iter().try_for_each(|command| {
+            let script = find_chained_script(pyproject, command)?;
+            let script_name = &command[0];
+            if chain.contains(script_name) {
+                return Err(script_error(&format!("recursive chain: {} -> {}", chain.join(" -> "), script_name)));
+            }
+            check_script(pyproject, &script, &[chain, std::slice::from_ref(script_name)].concat())
+        }),
+    }
 }
 
 fn script_error(message: &str) -> Report<KeeperError> {
@@ -66,6 +107,8 @@ pub enum Script {
     Call(String, EnvVars, EnvFile),
     /// A command alias
     Cmd(Vec<String>, EnvVars, EnvFile),
+    /// Path of a command in the virtual environment, which is only for items of a chain
+    External(PathBuf),
     /// A multi-script execution: script name and its arguments
     Chain(Vec<Vec<String>>),
 }
@@ -184,11 +227,10 @@ fn call_args(entry: &str, task_args: &[&str], global_args: &[&str]) -> Result<Ve
     Ok(args)
 }
 
-/// `chain` holds the names of the scripts being invoked, outermost first, to detect a recursive chain.
+/// The script should be checked by `check_script`.
 fn invoke_script(
     pyproject: &PyProjectToml,
     script: &Script,
-    chain: &[String],
     task_args: &[&str],
     global_args: &[&str],
     verbose: bool,
@@ -201,10 +243,11 @@ fn invoke_script(
             let py = pyproject.venv_python_path();
             run_command_with_env_vars(&py.to_string_lossy(), &real_args, &None, &env_vars, verbose)
         }
+        Script::External(path) => {
+            let args = [global_args, task_args].concat();
+            run_command_with_env_vars(&path.to_string_lossy(), &args, &None, &None, verbose)
+        }
         Script::Cmd(script_args, env_vars, env_file) => {
-            if script_args.is_empty() {
-                return Err(script_error("script has no arguments"));
-            }
             let env_vars = script_env_vars(env_vars, env_file)?;
             if is_python_file(&script_args[0]) {
                 let args: Vec<&str> = script_args.into_iter().map(String::as_str).collect();
@@ -224,29 +267,13 @@ fn invoke_script(
             }
         }
         Script::Chain(commands) => {
-            if commands.is_empty() {
-                return Err(script_error("Please supply at least one command to chain"));
-            }
             let mut output = CommandOutput::default();
-            for command_and_args in commands {
-                let (script_name, script_args) = command_and_args
-                    .split_first()
-                    .ok_or_else(|| script_error("empty command in chain"))?;
-                if chain.contains(script_name) {
-                    return Err(script_error(&format!(
-                        "recursive chain: {} -> {}",
-                        chain.join(" -> "),
-                        script_name
-                    )));
-                }
-                let script_cmd = find_script(pyproject, script_name)?;
-                let mut sub_chain = chain.to_vec();
-                sub_chain.push(script_name.clone());
-                let mut sub_args: Vec<&str> = script_args.iter().map(String::as_str).collect();
+            for command in commands {
+                let script_cmd = find_chained_script(pyproject, command)?;
+                let mut sub_args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
                 sub_args.extend(task_args);
-                output = output.and_then(|| {
-                    invoke_script(pyproject, &script_cmd, &sub_chain, &sub_args, global_args, verbose)
-                })?;
+                output =
+                    output.and_then(|| invoke_script(pyproject, &script_cmd, &sub_args, global_args, verbose))?;
                 // stop the chain on first failure, and let caller report the exit code
                 if !output.status.success() {
                     break;
@@ -303,7 +330,7 @@ mod tests {
         let script_value = project.get_uv_script("python-version").unwrap();
         let script = get_script_cmd(&script_value);
         println!("script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], &[], true).unwrap();
+        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
     }
 
     #[test]
@@ -313,7 +340,7 @@ mod tests {
         let script_value = project.get_uv_script("hello-world").unwrap();
         let script = get_script_cmd(&script_value);
         println!("Script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], &[], true).unwrap();
+        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
     }
 
     #[test]
@@ -323,7 +350,7 @@ mod tests {
         let script_value = project.get_uv_script("all").unwrap();
         let script = get_script_cmd(&script_value);
         println!("Script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], &[], true).unwrap();
+        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
     }
 
     fn parse_project(text: &str) -> PyProjectToml {
@@ -396,7 +423,7 @@ with-env = { cmd = ["sh", "-c", "test \"$TK_UV_SCRIPT_ENV\" = yes"], env = { TK_
 "#,
         );
         let script = get_script_cmd(&project.get_uv_script("with-env").unwrap()).unwrap();
-        let output = invoke_script(&project, &script, &[], &[], &[], false).unwrap();
+        let output = invoke_script(&project, &script, &[], &[], false).unwrap();
         assert!(output.status.success());
         assert!(std::env::var("TK_UV_SCRIPT_ENV").is_err());
     }
@@ -413,10 +440,7 @@ b = { chain = ["a"] }
         );
         for (name, expected) in [("self-loop", "self-loop -> self-loop"), ("a", "a -> b -> a")] {
             let script = get_script_cmd(&project.get_uv_script(name).unwrap()).unwrap();
-            let Err(err) = invoke_script(&project, &script, &[name.to_owned()], &[], &[], false) else {
-                panic!("recursive chain {} should fail", name);
-            };
-            let message = format!("{:?}", err);
+            let message = format!("{:?}", check_script(&project, &script, &[name.to_owned()]).unwrap_err());
             assert!(message.contains(expected), "{}", message);
         }
     }
@@ -514,7 +538,7 @@ line = { chain = ["check --fix 'a b'"] }
         );
         for name in ["array", "line"] {
             let script = parse_script(&project, name).unwrap();
-            let output = invoke_script(&project, &script, &[], &["--last"], &[], false).unwrap();
+            let output = invoke_script(&project, &script, &["--last"], &[], false).unwrap();
             assert!(output.status.success(), "{}", name);
         }
     }

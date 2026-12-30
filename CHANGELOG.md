@@ -211,6 +211,9 @@
 - Fix outputs of uvs `chain` printed twice by `--verbose` with `TK_TASK_ID`
 - uvs: support numbers and booleans in `env` of `[tool.rye.scripts]`, such as `env = { PORT = 8000 }`, instead of ignoring them.
   Other types, such as arrays, are reported as an error
+- uvs: `chain` of `[tool.rye.scripts]` can contain commands in `.venv`, such as `chain = ["lint", "pytest -v"]`, the same as rye,
+  instead of `no tasks found: pytest`. All items are checked first, and nothing is executed if any of them is not found or
+  invalid. The items before it were executed
 - uvs: `env-file` of `[tool.rye.scripts]` overrides `env` if a variable is in both, the same as rye. `env` was used before
 - CMake: `tk build` configures the project if the build directory exists but isn't configured, such as after `tk install` or
   a failed configuration, and respects `CMAKE_BINARY_DIR`

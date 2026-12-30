@@ -88,6 +88,9 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
   `{"program": "bash"}`
 * poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet .
   Private tasks, such as `_build`, are not listed, because poe refuses to execute them directly
+* uvs: `[tool.rye.scripts]` in `pyproject.toml` https://rye.astral.sh/guide/pyproject/#toolryescripts . uv is required, but rye
+  is not. Items of `chain` are other scripts, or commands in `.venv`, such as `{ chain = ["lint", "pytest -v"] }`. They are
+  checked first, and nothing is executed if any of them is not found
 * argc: a Bash-based command runner https://github.com/sigoden/argc
 * Amber: A language compiled to bsh/zsh/ksh https://amber-lang.com/
 * nur: a task runner based on nu shell https://github.com/ddanier/nur
