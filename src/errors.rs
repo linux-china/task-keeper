@@ -30,9 +30,6 @@ pub enum KeeperError {
     #[error("TK-203001: failed to parse deno.json")]
     InvalidDenoJson,
 
-    #[error("TK-204001: failed to parse .fleet/run.json")]
-    InvalidFleetRunJson,
-
     #[error("TK-205001: failed to parse .vscode/tasks.json")]
     InvalidVsCodeTasksJson,
 

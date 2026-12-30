@@ -104,19 +104,3 @@ fn test_no_command_available() {
         assert!(stdout.contains(&problem(wrapper)), "{stdout}");
     }
 }
-
-/// Run configurations of Fleet use the same command
-#[test]
-fn test_fleet_configuration() {
-    for project in PROJECTS {
-        let (_, manager, wrapper, command) = project;
-        let dir = create_project(project, Some(0o644), true);
-        std::fs::create_dir(dir.path().join(".fleet")).unwrap();
-        let run_json = format!(r#"{{"configurations": [{{"type": "{manager}", "name": "verify", "tasks": ["check"]}}]}}"#);
-        std::fs::write(dir.path().join(".fleet/run.json"), run_json).unwrap();
-        let (code, stdout, stderr) = run_tk(dir.path(), &["verify"]);
-        assert_eq!(code, 0, "{stderr}");
-        assert!(stdout.ends_with(&format!("\n{command} executed: check\n")), "{stdout}");
-        assert_eq!(stderr, format!("[tk] Warning: {}\n", problem(wrapper)));
-    }
-}

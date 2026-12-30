@@ -144,20 +144,6 @@ fn test_procfile() {
 }
 
 #[test]
-fn test_fleet() {
-    let project = create_project(
-        ".fleet/run.json",
-        r#"{"configurations": [
-            {"name": "command", "type": "command", "program": "server", "args": ["x"]},
-            {"name": "npm", "type": "npm", "scripts": "build"}
-        ]}"#,
-    );
-    let run = |task: &str| run(project.path(), "fleet", &[&[task], &ARGS[..]].concat());
-    assert_eq!(task_output(&run("command")), "server[x][--name][a  b][$HOME;*][--global]\n");
-    assert_eq!(task_output(&run("npm")), "npm[run][build][--][--name][a  b][$HOME;*][--global]\n");
-}
-
-#[test]
 fn test_markdown() {
     let blocks = [
         ("node", "```javascript {#node .node}"),

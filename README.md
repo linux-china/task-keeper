@@ -1,7 +1,7 @@
 Task Keeper
 =================
 tk(Task Keeper) is a tool to manage tasks from different task files,
-such as `Makefile`,`justfile`, `package.json` , `deno.json`, `.fleet/run.json` etc.,
+such as `Makefile`,`justfile`, `package.json` , `deno.json` etc.,
 and call tasks from different project management tools,
 such as `Apache Maven`, `Gradle`, `Cargo` and `npm` etc.
 
@@ -78,7 +78,6 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * Markdown(README.md): shell code block support
 * task.sh: vanilla shell script, `tk --init shell` to create one. Tasks are listed by executing `./task.sh` without arguments,
   which should only print a line such as `commands: start, stop`. The script is not executed if it doesn't contain `commands:`
-* fleet(fleet/run.json): https://www.jetbrains.com/help/fleet/run-configurations.html#reference
 * VS Code Tasks(.vscode/tasks.json): https://code.visualstudio.com/docs/editor/tasks . `shell`, `process` and `npm` tasks are
   supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`
 * zed Tasks: https://zed.dev/docs/tasks
@@ -113,25 +112,6 @@ export async function list_js() {
 Then execute `tk hello` to run the task with Bun Shell.
 
 For more, please refer [bunt.js](./src/runners/stubs/bunt.js)
-
-### Fleet Run configurations
-
-command type support now:
-
-* command
-* maven/gradle
-* cargo
-* go
-* maven-run
-* cargo-run
-* docker-run
-* python
-* flask
-* fastapi
-* node
-* php
-
-For details, please refer https://www.jetbrains.com/help/fleet/run-configs.html
 
 # .env files
 
@@ -418,7 +398,7 @@ ignored.
 
 Arguments are passed to the task, or refused with an error if it's impossible, but never ignored:
 
-* Procfile, VS Code, Zed and Fleet tasks: both are appended to the command of the task, and `--` is inserted for npm, such as
+* Procfile, VS Code, Zed tasks: both are appended to the command of the task, and `--` is inserted for npm, such as
   `npm run build -- --watch`. They are refused if the command line is not a single command, such as `a | b` or `a && b`, and
   by VS Code tasks that only run `dependsOn`. Dependencies don't get them
 * Code blocks of README.md: `$1`, `$2` and `$@` in shell, `process.argv` in Node.js and Bun, `Deno.args` in Deno, and arguments

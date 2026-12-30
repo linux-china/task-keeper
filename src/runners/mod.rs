@@ -1,5 +1,3 @@
-pub mod fleet;
-
 pub mod ant;
 pub mod argcfile;
 pub mod bun_shell;
@@ -105,7 +103,6 @@ pub const RUNNERS: &'static [Runner] = &[
     Runner::new("jbang", jbang::is_available, jbang::list_tasks)
         .requires(Tool::new("jbang", "https://www.jbang.dev/", jbang::is_command_available)),
     Runner::new("shell", taskshell::is_available, taskshell::list_tasks),
-    Runner::new("fleet", fleet::is_available, fleet::list_tasks),
     Runner::new("vscode", vstasks::is_available, vstasks::list_tasks),
     Runner::new("zed", zed::is_available, zed::list_tasks),
     Runner::new("markdown", markdown::is_available, markdown::list_tasks),
@@ -152,7 +149,6 @@ pub fn run_task(
         "ant" => ant::run_task(task_name, task_args, global_args, verbose),
         "npm" => packagejson::run_task(task_name, task_args, global_args, verbose),
         "just" => justfile::run_task(task_name, task_args, global_args, verbose),
-        "fleet" => fleet::run_task(task_name, task_args, global_args, verbose),
         "vscode" => vstasks::run_task(task_name, task_args, global_args, verbose),
         "zed" => zed::run_task(task_name, task_args, global_args, verbose),
         "deno" => denojson::run_task(task_name, task_args, global_args, verbose),
@@ -203,7 +199,6 @@ pub fn get_runner_file_name(runner: &str) -> &'static str {
         "npm" => "package.json",
         "deno" => denojson::find_config_file().unwrap_or("deno.json"),
         "composer" => "composer.json",
-        "fleet" => ".fleet/run.json",
         "vscode" => ".vscode/tasks.json",
         "zed" => ".zed/tasks.json",
         "shell" => "task.sh",
@@ -239,7 +234,6 @@ pub fn get_runner_web_url(runner: &str) -> &'static str {
         "npm" => "https://nodejs.org",
         "deno" => "https://deno.land",
         "composer" => "https://getcomposer.org",
-        "fleet" => "https://www.jetbrains.com/fleet/",
         "vscode" => "https://code.visualstudio.com/docs/editor/tasks",
         "zed" => "https://zed.dev/docs/tasks",
         "shell" => "https://www.gnu.org/software/bash/",
