@@ -43,7 +43,7 @@ slowest one decides how long it takes. Please use `tk -r make task_name` to skip
 Pick and run a task with [fzf](https://github.com/junegunn/fzf) and [jq](https://jqlang.org/):
 
 ```shell
-tk --list --json | jq -r '.runners[].tasks[] | "\(.command)\t\(.description)"' | fzf | cut -f1 | sh
+tk --list --json | jq -r '.runners[].tasks[] | "\(.command)\t\(.description)" | split("\n")[0]' | fzf | cut -f1 | sh
 ```
 
 # Why task keeper?
@@ -67,7 +67,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
 * just(justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
-* Rakefile(rake): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
+* rake(Rakefile, Rakefile.rb): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
 * invoke(tasks.py): https://www.pyinvoke.org/
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/
 * cargo-make(Makefile.toml):  https://github.com/sagiegurari/cargo-make
@@ -82,14 +82,15 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * VS Code Tasks(.vscode/tasks.json): https://code.visualstudio.com/docs/editor/tasks . `shell`, `process` and `npm` tasks are
   supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`
 * zed Tasks: https://zed.dev/docs/tasks
-* poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet
+* poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet .
+  Private tasks, such as `_build`, are not listed, because poe refuses to execute them directly
 * argc: a Bash-based command runner https://github.com/sigoden/argc
 * Amber: A language compiled to bsh/zsh/ksh https://amber-lang.com/
 * nur: a task runner based on nu shell https://github.com/ddanier/nur
 * cargo-xtask: https://github.com/linux-china/xtask-demo
 * go-xtask: https://github.com/linux-china/xtask-go-demo
-* grunt: https://gruntjs.com/
-* gulp: https://gulpjs.com/
+* grunt(Gruntfile.js, Gruntfile.coffee etc.): https://gruntjs.com/
+* gulp(gulpfile.js, gulpfile.mjs, gulpfile.ts, gulpfile.babel.js etc.): https://gulpjs.com/
 
 ### Bun Shell - Taskfile.ts
 
@@ -252,6 +253,15 @@ shared with `tk release`. If `conan_toolchain.cmake` is generated in the build d
 toolchain file. A directory configured without it is configured from scratch by `cmake --fresh`, which requires CMake 3.24
 and drops options given before, such as `-DFOO=ON`.
 
+`tk install` is for `tk build`. `tk release` installs dependencies of Conan by itself, and builds missing packages from source:
+`conan install . -s build_type=Release --output-folder=cmake-build-release --build=missing`. It's executed again only if
+`conanfile.txt`, `conanfile.py` or `conan.lock` is modified, and not at all if Conan isn't installed, or the directory is
+configured with your own `CMAKE_TOOLCHAIN_FILE`. For other options, such as a profile, please execute `conan install` with the
+same `build_type` and `--output-folder` before `tk release`.
+
+`tk test` builds the project like `tk build`, and then runs `ctest --test-dir cmake-build-debug -C Debug`, which requires CMake
+3.20. Arguments are passed to `ctest`, such as `tk test --output-on-failure`.
+
 ### Meson
 
 Available. The build directory is the subdirectory configured by `meson setup`. If there are more, `builddir` is preferred, and
@@ -393,7 +403,8 @@ curl https://httpbin.org/ip
 The task name runs up to a blank or `}`, so names such as `{#db:migrate}` and `{#docs.build}` are supported. Separate
 classes and attributes with a space: `{#task_name .deno desc="my task"}`.
 
-Now only `shell`, `sh`, `javascript` and `typescript` are supported.
+Now only `shell`, `sh`, `bash`, `javascript` and `typescript` are supported. `bash` blocks are run by `bash`, and those of
+`shell` and `sh` by `sh`.
 
 Run JavaScript/TypeScript by `node`, `deno` or `bun`:
 
@@ -419,7 +430,7 @@ Arguments are passed to the task, or refused with an error if it's impossible, b
   `npm run build -- --watch`. They are refused if the command line is not a single command, such as `a | b` or `a && b`, and
   by VS Code tasks that only run `dependsOn`. Dependencies don't get them
 * Code blocks of README.md: `$1`, `$2` and `$@` in shell, `process.argv` in Node.js and Bun, `Deno.args` in Deno, and arguments
-  of `main` in Java. Global options are those of `sh`, `node`, `deno run`, `bun run` or `jbang run`, such as
+  of `main` in Java. Global options are those of `sh`, `bash`, `node`, `deno run`, `bun run` or `jbang run`, such as
   `tk hello -- --allow-net` for Deno
 * Taskfile.ts: arguments of the function, such as `export async function hello(name: string)` for `tk hello - Jackie`
 * Amberfile: arguments of the function, whose type should be `Text`
@@ -456,6 +467,10 @@ If the version is not found, and the default one in `PATH` doesn't match either,
 * 22.2.r17-grl: GraalVM
 
 Task Keeper will try to find Java from `$HOME/.jbang/cache/jdks` or `$HOME/.sdkman/candidates/java/`.
+
+Without `.java-version` and `.sdkmanrc`, `<java.version>` in `pom.xml` is used. The toolchain in `build.gradle` or
+`build.gradle.kts` is the JDK to compile, not to run Gradle, so it's used only if neither `JAVA_HOME` nor `java` in `PATH`
+is available.
 
 `.sdkmanrc` support, and set HOME and PATH environment variables automatically. Please refer https://sdkman.io/usage#env
 for detail.

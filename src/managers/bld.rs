@@ -11,8 +11,9 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// `bld` in PATH can't be used instead, because the class to build the project is given by the script of the project.
 pub fn is_command_available() -> bool {
-    which("./bld").is_ok() || which("./bld.bat").is_ok()
+    which(if cfg!(windows) { "./bld.bat" } else { "./bld" }).is_ok()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {

@@ -289,7 +289,7 @@ fn get_plugins(build_code: &str, is_kotlin: bool, version_catalog: &str) -> Hash
 }
 
 /// Remove comments, but not `//` and `/*` in strings, such as `"https://repo.example.com"` and `'**/*.java'`.
-fn remove_comments(build_code: &str) -> String {
+pub fn remove_comments(build_code: &str) -> String {
     let regex = Regex::new(r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*(?s:.*?)\*/"#).unwrap();
     regex
         .replace_all(build_code, |captures: &Captures| {

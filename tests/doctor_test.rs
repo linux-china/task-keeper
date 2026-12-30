@@ -36,7 +36,8 @@ const REQUIREMENTS: &[(&str, &str, &str, &str)] = &[
     ("pom.xml", "", "maven", "mvn"),
     ("build.gradle", "", "gradle", "gradle"),
     ("build.sbt", "", "sbt", "sbt"),
-    ("bld", "", "bld", "../bld"),
+    // `bld` without execute permission is in `wrapper_test.rs`
+    ("bld.bat", "", "bld", "../bld"),
     ("Cargo.toml", "", "cargo", "cargo"),
     ("Gemfile", "", "bundle", "bundle"),
     ("go.mod", "", "go", "go"),

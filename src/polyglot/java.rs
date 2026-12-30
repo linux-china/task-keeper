@@ -1,5 +1,6 @@
 use std::env;
 use std::path::PathBuf;
+use crate::managers::gradle::remove_comments;
 use crate::polyglot::PATH_SEPARATOR;
 use crate::polyglot::sdkman::read_sdkmanrc;
 use crate::polyglot::sdk::{
@@ -51,15 +52,21 @@ fn extract_java_version_from_pom(xml: &str) -> Option<String> {
     extract_java_version(xml, "<java.version>", "</java.version")
 }
 
+/// Both `JavaLanguageVersion.of(21)` and `JavaLanguageVersion.of("21")` are valid.
 fn extract_java_version_from_gradle(code: &str) -> Option<String> {
-    extract_java_version(code, "JavaLanguageVersion.of(", ")")
+    extract_java_version(&remove_comments(code), "JavaLanguageVersion.of(", ")")
 }
 
-/// Java version between `start` and the first `end` after it. `None` if `end` is missing, or it's not a number.
+/// Java version between `start` and the first `end` after it, which may be quoted.
+/// `None` if `end` is missing, or it's not a number.
 fn extract_java_version(text: &str, start: &str, end: &str) -> Option<String> {
     let (_, rest) = text.split_once(start)?;
     let (java_version, _) = rest.split_once(end)?;
     let java_version = java_version.trim();
+    let java_version = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| java_version.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(java_version);
     java_version
         .parse::<u32>()
         .is_ok()
@@ -90,9 +97,29 @@ pub fn find_sdk_home() -> Option<PathBuf> {
     None
 }
 
+/// Whether the version is only that of the toolchain of Gradle. It's the JDK to compile, and Gradle finds it by itself,
+/// but `JAVA_HOME` is the JDK to run Gradle: Gradle 9 requires JDK 17, even if the toolchain is 11.
+fn is_toolchain_version() -> bool {
+    get_required_version().is_none() && get_build_version().is_some_and(|(file, _)| file != "pom.xml")
+}
+
+/// Whether Gradle can be started with `JAVA_HOME` or `java` in PATH
+fn is_default_jdk_available() -> bool {
+    match env::var_os("JAVA_HOME") {
+        Some(java_home) if !java_home.is_empty() => {
+            which::which(PathBuf::from(java_home).join("bin").join("java")).is_ok()
+        }
+        // `/usr/bin/java` of macOS exists without any JDK, so it should be executed
+        _ => get_system_version().is_some(),
+    }
+}
+
 pub fn init_env() {
     if let Some(java_home) = find_sdk_home() {
-        reset_java_home(&java_home);
+        // the JDK of the toolchain is only better than nothing
+        if !is_toolchain_version() || !is_default_jdk_available() {
+            reset_java_home(&java_home);
+        }
     } else if let Some(java_version) = get_required_version() {
         // no warning for pom.xml and build.gradle: newer JDKs can compile for the version in them
         warn_not_found("JDK", &java_version, get_system_version());
@@ -214,7 +241,25 @@ mod tests {
             }
         "#;
         assert_eq!(Some("11".to_string()), extract_java_version_from_gradle(code));
-        for code in ["", "JavaLanguageVersion.of(", "JavaLanguageVersion.of(21\n}", "JavaLanguageVersion.of(javaVersion)"] {
+        for code in [
+            "JavaLanguageVersion.of(\"21\")",
+            "JavaLanguageVersion.of( '21' )",
+            "// JavaLanguageVersion.of(11)\nJavaLanguageVersion.of(21)",
+            "/* JavaLanguageVersion.of(11)\n */ JavaLanguageVersion.of(/* LTS */ 21)",
+            "url = \"https://a.b\"; JavaLanguageVersion.of(21)",
+        ] {
+            assert_eq!(Some("21".to_string()), extract_java_version_from_gradle(code), "{}", code);
+        }
+        for code in [
+            "",
+            "JavaLanguageVersion.of(",
+            "JavaLanguageVersion.of(21\n}",
+            "JavaLanguageVersion.of(javaVersion)",
+            "JavaLanguageVersion.of(\"21)",
+            "JavaLanguageVersion.of(\"\")",
+            "// JavaLanguageVersion.of(11)",
+            "/*\n JavaLanguageVersion.of(11)\n */",
+        ] {
             assert_eq!(None, extract_java_version_from_gradle(code), "{}", code);
         }
     }

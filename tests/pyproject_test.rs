@@ -95,3 +95,21 @@ fn test_env_of_rye_scripts() {
     let reason = "invalid script definition: serve, `PORT` in `env` must be a string, number or boolean, not array";
     assert!(stderr(&output).contains(reason), "{output:?}");
 }
+
+/// Descriptions were TOML values, such as `"Say hi"` with quotes, and `""` for `shell`
+#[test]
+fn test_descriptions_and_private_tasks_of_poe() {
+    let pyproject = "[tool.poe.tasks]\nhello = { help = 'Say hi', cmd = 'echo hi' }\n\
+        check = { shell = 'echo a | cat' }\nall = ['hello', '_build']\n_build = 'echo private'\n";
+    let output = run_tk(pyproject, &["poe"], &["--list"]);
+    let stdout_text = stdout(&output);
+    let tasks: Vec<&str> =
+        stdout_text.lines().filter_map(|line| line.trim().strip_prefix("-- ")).collect();
+    assert_eq!(tasks, ["all : hello && _build", "check : echo a | cat", "hello : Say hi"], "{output:?}");
+    let output = run_tk(pyproject, &["poe"], &["all"]);
+    assert!(stdout(&output).ends_with("\npoe all\n"), "{output:?}");
+    // poe refuses to execute it too
+    let output = run_tk(pyproject, &["poe"], &["_build"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr(&output).contains("no tasks found: _build"), "{output:?}");
+}

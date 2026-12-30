@@ -1,11 +1,12 @@
 //! `tk outdated` runs all package managers, because some of them exit with 1 if there are outdated dependencies
 #![cfg(unix)]
 
+mod common;
+
+use common::interrupt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// A project with npm, Cargo and Bundler, which are executed in this order. Scripts are those of the stubs.
 fn create_project(npm: &str, cargo: &str, bundle: &str) -> tempfile::TempDir {
@@ -118,27 +119,14 @@ fn test_other_tasks_stop_at_the_first_failure() {
 
 #[test]
 fn test_ctrl_c_stops_all_managers() {
-    // the exit code doesn't tell that npm is interrupted
-    let dir = create_project("trap 'exit 1' INT\ntouch started\nwhile :; do sleep 0.05; done", "exit 0", "exit 0");
-    // the terminal sends SIGINT to tk and npm, which are in the same process group
-    let mut child = tk(dir.path(), &["outdated"]).process_group(0).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !dir.path().join("started").exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+    // the exit code doesn't tell that npm is interrupted, even if it's 0
+    for (npm_exit_code, exit_code) in [(1, 1), (0, 130)] {
+        let npm = format!("trap 'sleep 0.3; exit {npm_exit_code}' INT\ntouch started\nwhile :; do sleep 0.05; done");
+        let dir = create_project(&npm, "exit 0", "exit 0");
+        let output = interrupt(dir.path(), &mut tk(dir.path(), &["outdated"]));
+        assert_eq!(executed(dir.path()), ALL[..1], "{output:?}");
+        assert_eq!(output.status.code(), Some(exit_code), "{output:?}");
     }
-    let group = format!("-{}", child.id());
-    assert!(Command::new("kill").args(["-INT", "--", &group]).status().unwrap().success());
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
-            panic!("tk is not stopped by Ctrl+C");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(executed(dir.path()), ALL[..1]);
-    // that of npm, or of tk itself if it handles Ctrl+C after npm exited
-    let exit_code = child.wait().unwrap().code();
-    assert!(matches!(exit_code, Some(1 | 130)), "{exit_code:?}");
 }
 
 /// Ctrl+C is a key for interactive commands, such as `npm-check -u`, and tk gets no signal

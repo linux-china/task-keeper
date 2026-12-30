@@ -38,6 +38,8 @@
   they are tested, such as `tk test - ./pkg`, which is required by flags for a single package, such as `-fuzz`
 - Go: `tk build` runs `go build ./...` if there are no Go files in the current directory, such as only `cmd/app/main.go`,
   instead of failing with `no Go files`
+- Go: `tk release` without GoReleaser runs `go build -ldflags "-s -w" -o bin/ ./...` in this case too, so the executables of all
+  packages are in `bin`. Please use `tk release -o dist/` for another directory
 - Go: `tk update` runs `go get -u ./...` instead of `go get -u`, which ignored dependencies of packages in subdirectories, and
   failed if there are no Go files in the current directory. If packages are given, only they are updated
 - Go: `tk start` runs `go run .` instead of `go run main.go`, which failed if the main package has other files
@@ -48,6 +50,10 @@
   `Taskfile.yml` and `Taskfile.yaml`
 - go-task: run wildcard tasks, such as `tk start:web` for the task `start:*`, instead of `no tasks found`. A task with the
   exact name takes precedence, even if it's from another runner
+- rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
+  `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
+  detected, because Grunt doesn't support it
+- Markdown: support `bash` code blocks in README.md, which are run by `bash` instead of `sh`
 - just: support recipes in nested modules, such as `tk a::c::deep`, and aliases, such as `tk b` for `alias b := build`,
   instead of `no tasks found`
 - just: private recipes and aliases, such as `_setup` or those with `[private]`, are no longer listed, as in `just --list`.
@@ -60,10 +66,16 @@
   sections of commands, such as `Commands:` of clap and `Available Commands:` of cobra, only they are parsed
 - bld and Kotlin Toolchain: directories named `bld` or `kotlin` are no longer detected as wrapper scripts, which failed with
   `bld command not available`
+- bld and Kotlin Toolchain: suggest `chmod +x bld` if the wrapper script is not executable, instead of
+  `bld command not available` or `command not found: ./kotlin`. `tk --doctor` reports it for `kotlin` too
 - Gradle: `start` supports more ways to declare the plugins of Spring Boot and Quarkus, such as `id "…"`, `id('…')`,
   `apply plugin: '…'` and `alias(libs.plugins.spring.boot)` of the version catalog, not only `id '…'` for Groovy and `id("…")`
   for Kotlin. Plugins in comments are ignored
 - Gradle: add `start` for the `application` plugin, which runs `gradle run`
+- **Breaking**: the version of the Gradle toolchain, such as `JavaLanguageVersion.of(11)`, no longer changes `JAVA_HOME` and
+  `PATH`, unless there is no other JDK. It's the JDK to compile, and Gradle finds it by itself, but `tk build` used it to run
+  Gradle too, which failed because Gradle 9 requires JDK 17. Please use `.java-version` or `.sdkmanrc` for the JDK to run tasks
+- Gradle: support `JavaLanguageVersion.of("11")`, and ignore toolchains in comments
 - `tk -r just` without task names lists tasks of the given runner only, as `tk -r just --list`, instead of ignoring `-r` and
   loading all runners
 - **Breaking**: an unknown runner, such as `tk -r unknown --list`, is reported with all supported names, and the exit code is 1,
@@ -72,11 +84,17 @@
 - `tk -r npm install` no longer displays missing commands of other package managers, such as `mix`
 - `tk --summary` and `tk --list --json` display the reason on stderr if tasks can't be listed, such as a syntax error in
   `justfile` or a missing command, instead of ignoring it. Their stdout and exit code are not changed
+- README: fix the command to pick and run a task with fzf and jq. Each line of a multi-line description, such as that of a code
+  block, was a candidate of fzf, and executed by `sh` if it's selected. Please update it if you copied it, such as to an alias
 - npm: use pnpm, Yarn or Bun in packages of a monorepo, such as `packages/a`, if the root of the workspace or the Git repository
   uses it, instead of `npm install`, which created `package-lock.json` and changed `node_modules` of the other one. Please
   delete such a `package-lock.json` in the package, otherwise npm is still used
 - Poetry: `tk install` and `tk --doctor` find Poetry installed by `uv tool install poetry` even if `~/.local/bin` is not in
   `PATH`, as for running scripts. If there is another one in `PATH`, `tk install` uses that of uv too, as scripts do
+- poe and Poetry: descriptions of tasks are no longer displayed with quotes, such as `"Say hi"`. poe tasks without `help` display
+  what they execute, such as `echo a | cat` for `shell` and `lint && test` for `sequence`, instead of `""`
+- poe: private tasks, such as `_build`, are no longer listed, as in `poe --help`. poe refuses to execute them directly, so `tk`
+  reports `no tasks found`
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
@@ -94,6 +112,14 @@
 - Grunt: display errors of `Gruntfile.js`, instead of a task named `(no`
 - `tk outdated` runs all package managers, instead of stopping at the first one with outdated dependencies, such as npm, whose
   exit code is 1 in this case. The exit code of `tk` is that of the first failure, and tasks after `outdated` are not executed
+- Ctrl+C stops the remaining tasks too, such as `deploy` of `tk start deploy`, and the exit code is 130. They were executed if
+  the running one handled Ctrl+C and exited with 0, as many dev servers do. So were tasks with the same name in other runners
+- Ctrl+C stops the next steps of a task in the same way: a VS Code task after its `dependsOn`, `chain` of uv scripts, the build
+  after the configuration of CMake and Meson, and `self-update` of Gradle. The status in the notification is 130 too
+- SIGTERM and SIGHUP that are sent to `tk` only, such as SIGTERM by `docker stop`, are forwarded to the running task, and `tk`
+  waits for it to clean up. The task was still running after `tk` was terminated, and `docker stop` waited until it timed out.
+  Commands of shells get the signal too, such as `node server.js` of `cd web && node server.js` or of a script of npm, and the
+  remaining tasks are not executed. It's not available on Windows
 - Commands to list tasks, such as `cargo xtask --help` and `rake -AT`, are executed at the same time, instead of one by one.
   They are executed before any task, so please use `tk -r make hello` to skip those of other runners
 - **Breaking**: the exit code of `tk --doctor` is 1 if there is any problem, so it can be used in CI
@@ -120,10 +146,19 @@
   with `--fresh`, which requires CMake 3.24
 - CMake: support spaces in `CMAKE_BINARY_DIR`, such as `my build`, and an empty value is the same as unset, instead of
   `cmake -B` without a directory. It's no longer expanded by the shell, except for `~/` at the beginning
+- CMake: `tk release` of a Conan project runs `conan install` for Release first if necessary, instead of failing because
+  dependencies are not found. `tk install` is for Debug only. It's skipped if Conan isn't installed, as before
+- CMake: with `cmake_layout` of Conan and `CMAKE_BINARY_DIR`, use the toolchain file for the build type, instead of the first one
+- CMake: add `test`, which builds the project and runs `ctest`. `tk test` runs it too if the project has other package managers
+- CMake: `tk clean` does nothing if the build directory isn't configured yet, instead of failing
 - Meson: use the build directory configured by Meson, instead of the first one with `compile_commands.json`, which may be that
   of CMake. `tk sync` uses the same directory as other tasks, instead of `builddir` always, and spaces in its name are supported
 - **Breaking**: Meson: `tk build` runs `meson compile` instead of `meson dist`, which creates a source package for release, and
   fails without Git or Mercurial. Please run `meson dist -C builddir` if you need it
+- invoke: support tasks in namespaces, such as `tk docs.gen`, and aliases. The name of a namespace executes its default task,
+  such as `tk docs`. Aliases aren't listed, but can be executed
+- invoke: list tasks by the names that can be executed, if they are added by another name, such as
+  `ns.add_task(build_docs, "build")`
 
 ## 0.35.7 - 2026-11-16
 

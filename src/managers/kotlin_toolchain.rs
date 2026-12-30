@@ -3,6 +3,7 @@ use crate::common::version::is_pre_release;
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
+use which::which;
 
 /// `kotlin` may also be a directory of source code.
 pub fn is_available() -> bool {
@@ -14,10 +15,10 @@ pub fn is_available() -> bool {
         .unwrap_or(false)
 }
 
+/// On Unix, `kotlin` in PATH is not used instead of the wrapper, because it may be that of the Kotlin compiler,
+/// which runs classes and scripts.
 pub fn is_command_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("kotlin").is_file())
-        .unwrap_or(false)
+    which(get_kotlin_command()).is_ok()
 }
 
 pub fn get_task_command_map() -> HashMap<String, String> {

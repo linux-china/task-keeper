@@ -1,3 +1,4 @@
+use crate::signals::interrupted_exit_code;
 use thiserror::Error as ThisError;
 
 #[allow(dead_code)]
@@ -20,6 +21,11 @@ pub enum KeeperError {
 
     #[error("TK-100503: failed to list tasks by {0}")]
     FailedToListTasks(String),
+
+    /// tk was stopped by Ctrl+C, SIGTERM or SIGHUP, and there are tasks, or steps of the task,
+    /// that are not executed yet
+    #[error("TK-100504: interrupted, and the remaining tasks are not executed")]
+    Interrupted,
 
     #[error("TK-201001: failed to parse Makefile: {0}")]
     InvalidMakefile(String),
@@ -83,4 +89,15 @@ pub enum KeeperError {
 
     #[error("TK-305001: failed to parse Amberfile")]
     InvalidAmberfile,
+}
+
+impl KeeperError {
+    /// Exit code of tk for the error
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            KeeperError::TaskFailed(_, code) => *code,
+            KeeperError::Interrupted => interrupted_exit_code(),
+            _ => 1,
+        }
+    }
 }

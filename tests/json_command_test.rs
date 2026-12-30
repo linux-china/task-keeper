@@ -85,3 +85,31 @@ fn test_commands_run_the_task_only() {
     assert!(!dir.path().join("pwned").exists());
     assert!(!dir.path().join("Makefile").exists());
 }
+
+/// Run the pipeline in README with the last candidate selected, as fzf is interactive.
+fn select_last_task(dir: &Path) -> String {
+    let readme = include_str!("../README.md");
+    let pipeline = readme.lines().find(|line| line.contains("| fzf |")).unwrap();
+    let output = run(dir, "sh", &["-c", &pipeline.replace("| fzf |", "| tail -n 1 |")]);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Each line is a candidate of fzf, and it's executed by `sh`, so there should be only one for each task.
+#[test]
+fn test_readme_pipeline_runs_the_whole_task() {
+    if !Command::new("jq").arg("--version").output().is_ok_and(|output| output.status.success()) {
+        eprintln!("skipped: jq is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let readme = "```shell {#deploy}\necho step1\necho step2 | tee deployed\n```\n";
+    std::fs::write(dir.path().join("README.md"), readme).unwrap();
+    let stdout = select_last_task(dir.path());
+    assert!(stdout.contains("step1\nstep2\n"), "{stdout}");
+
+    // the name has line breaks too: it can't be selected, but its lines are never executed
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(list_commands(dir.path(), &["a\ntouch pwned\ntouch pwned #"]).len(), 1);
+    assert_eq!(select_last_task(dir.path()), "");
+    assert!(!dir.path().join("pwned").exists());
+}

@@ -5,6 +5,7 @@ use crate::command_utils::{
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
 use crate::errors::KeeperError;
 use crate::models::Task;
+use crate::signals::is_interrupted;
 use crate::task;
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
@@ -816,6 +817,11 @@ impl<'a> Execution<'a> {
         let Some(command) = &task.command else {
             return true;
         };
+        // a dependency may handle Ctrl+C or SIGTERM and succeed, such as a dev server
+        if is_interrupted() {
+            self.first_failure.lock().unwrap().get_or_insert_with(|| Err(KeeperError::Interrupted.into_report()));
+            return false;
+        }
         // the task itself is displayed by the caller
         let is_dependency = index + 1 < self.plan.tasks.len();
         if is_dependency {

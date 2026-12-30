@@ -1,5 +1,6 @@
 use crate::common::notification::is_notification_enabled;
 use crate::errors::KeeperError;
+use crate::signals::{is_interrupted, RunningChildGuard};
 use colored::Colorize;
 use error_stack::{IntoReport, Report, ResultExt};
 use regex::Regex;
@@ -9,7 +10,6 @@ use std::io;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use which::{which, which_in};
@@ -22,31 +22,19 @@ pub struct CommandOutput {
 }
 
 impl CommandOutput {
-    pub fn from(output: Output) -> Self {
-        CommandOutput {
-            status: output.status,
-            stdout: if output.stdout.len() == 0 {
-                None
-            } else {
-                String::from_utf8(output.stdout).ok()
-            },
-            stderr: if output.stderr.len() == 0 {
-                None
-            } else {
-                String::from_utf8(output.stderr).ok()
-            },
-        }
-    }
-
     /// Run the next step of the same task if this one succeeds. The outputs are joined,
-    /// and the status is that of the last executed step. If the next step can't be run,
-    /// the output of this one is attached to the error, see `describe_failure`.
+    /// and the status is that of the last executed step. If the next step can't be run, or it's cancelled
+    /// by Ctrl+C or SIGTERM, the output of this one is attached to the error, see `describe_failure`.
     pub fn and_then(
         self,
         next_step: impl FnOnce() -> Result<CommandOutput, Report<KeeperError>>,
     ) -> Result<CommandOutput, Report<KeeperError>> {
         if !self.status.success() {
             return Ok(self);
+        }
+        // this step may handle the signal and succeed
+        if is_interrupted() {
+            return Err(KeeperError::Interrupted.into_report().attach_opaque(self));
         }
         let next = match next_step() {
             Ok(next) => next,
@@ -102,35 +90,6 @@ pub fn exit_code(status: &ExitStatus) -> i32 {
     1
 }
 
-/// Number of task processes running in the foreground, which receive Ctrl+C by themselves.
-static RUNNING_CHILDREN: AtomicUsize = AtomicUsize::new(0);
-
-/// Ctrl+C was pressed while a task process was running
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// Install Ctrl+C handler like cargo/just: while a task process is running, tk ignores Ctrl+C
-/// and lets the process (which receives the same signal from terminal) clean up and exit,
-/// then tk exits with its exit code. Otherwise tk exits immediately with 130.
-pub fn install_ctrlc_handler() {
-    let _ = ctrlc::set_handler(|| {
-        if RUNNING_CHILDREN.load(Ordering::SeqCst) == 0 {
-            std::process::exit(130);
-        }
-        INTERRUPTED.store(true, Ordering::SeqCst);
-    });
-    // The handler above runs in another thread, and the task process may exit before it's executed.
-    // This one runs in the signal handler, before tk knows that the process exited, and calls the one above.
-    #[cfg(unix)]
-    unsafe {
-        let _ = signal_hook_registry::register(libc::SIGINT, || INTERRUPTED.store(true, Ordering::SeqCst));
-    }
-}
-
-/// Check whether Ctrl+C was pressed while a task process was running. Its exit code doesn't always tell it.
-pub fn is_interrupted() -> bool {
-    INTERRUPTED.load(Ordering::SeqCst)
-}
-
 /// Rust ignores SIGPIPE, so `println!` panics if the reader exits early, such as `tk --list | head -1`.
 /// With the default action, tk is terminated silently like other Unix tools.
 pub fn restore_default_sigpipe() {
@@ -162,27 +121,6 @@ impl Drop for SigpipeIgnoredGuard {
         unsafe {
             libc::signal(libc::SIGPIPE, self.previous);
         }
-    }
-}
-
-/// Mark a task process running until the guard is dropped. SIGPIPE is ignored in the meantime,
-/// because the process may close its stdin early, and tk should wait for it even if stdout is closed.
-struct RunningChildGuard {
-    _sigpipe: SigpipeIgnoredGuard,
-}
-
-impl RunningChildGuard {
-    fn new() -> Self {
-        RUNNING_CHILDREN.fetch_add(1, Ordering::SeqCst);
-        RunningChildGuard {
-            _sigpipe: SigpipeIgnoredGuard::new(),
-        }
-    }
-}
-
-impl Drop for RunningChildGuard {
-    fn drop(&mut self) {
-        RUNNING_CHILDREN.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -423,21 +361,14 @@ pub fn run_command_with_input(
         if is_notification_enabled() {
             return intercept_output(&mut command, Some(input));
         }
-        let _guard = RunningChildGuard::new();
+        let guard = RunningChildGuard::new();
         let failure = || KeeperError::FailedToRunTasks(command_line.clone());
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .change_context_lazy(failure)?;
+        command.stdin(Stdio::piped()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        let mut child = guard.spawn(&mut command)?;
         let written = write_input(&mut child, input);
-        let output = child
-            .wait_with_output()
-            .map(CommandOutput::from)
-            .change_context_lazy(failure)?;
+        let status = guard.wait(&mut child).change_context_lazy(failure)?;
         written.change_context_lazy(failure)?;
-        Ok(output)
+        Ok(CommandOutput { status, ..Default::default() })
     } else {
         println!(
             "{}",
@@ -495,20 +426,18 @@ fn execute_command(mut command: Command, verbose: bool) -> Result<CommandOutput,
     if is_notification_enabled() {
         return intercept_output(&mut command, None);
     }
-    let _guard = RunningChildGuard::new();
-    command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .output()
-        .map(CommandOutput::from)
-        .change_context(KeeperError::FailedToRunTasks(describe_command(&command)))
+    let guard = RunningChildGuard::new();
+    command.stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    let mut child = guard.spawn(&mut command)?;
+    let status = guard.wait(&mut child)
+        .change_context_lazy(|| KeeperError::FailedToRunTasks(describe_command(&command)))?;
+    Ok(CommandOutput { status, ..Default::default() })
 }
 
 /// Working directory, program and arguments of the command, to be printed in logs and error messages.
 /// `{:?}` of `Command` is not used, because it prints values of environment variables, which may be secrets.
 /// Passwords of URLs in the arguments, such as the DSN for usql, are not printed either.
-fn describe_command(command: &Command) -> String {
+pub fn describe_command(command: &Command) -> String {
     let mut text = String::new();
     if let Some(dir) = command.get_current_dir() {
         text.push_str(&format!("cd {:?} && ", dir));
@@ -687,19 +616,18 @@ const MAX_PIPE_CAPACITY: usize = 1024 * 1024;
 /// It returns soon after the process exits, even if background processes started by it still hold the output.
 /// The input is written to stdin of the process, which is inherited if there is no input.
 pub fn intercept_output(command: &mut Command, input: Option<&str>) -> Result<CommandOutput, Report<KeeperError>> {
-    let _guard = RunningChildGuard::new();
-    let mut child = command
+    let guard = RunningChildGuard::new();
+    command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::inherit() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .change_context(KeeperError::FailedToRunTasks(describe_command(command)))?;
+        .stderr(Stdio::piped());
+    let mut child = guard.spawn(command)?;
     let stdout = OutputCollector::start(child.stdout.take().unwrap(), unbuffered_stdout);
     let stderr = OutputCollector::start(child.stderr.take().unwrap(), io::stderr);
     // the output is already being read, so the process is never blocked by it while the input is written
     let written = input.map_or(Ok(()), |input| write_input(&mut child, input));
 
-    let status = child.wait().unwrap();
+    let status = guard.wait(&mut child).unwrap();
     let deadline = Instant::now() + OUTPUT_GRACE_PERIOD;
     stdout.process_exited();
     stderr.process_exited();

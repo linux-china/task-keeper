@@ -25,6 +25,7 @@ mod managers;
 mod models;
 mod polyglot;
 mod runners;
+mod signals;
 
 #[cfg(windows)]
 fn enable_virtual_terminal_processing() {
@@ -37,7 +38,7 @@ fn main() {
     #[cfg(windows)]
     enable_virtual_terminal_processing();
     command_utils::restore_default_sigpipe();
-    command_utils::install_ctrlc_handler();
+    signals::install_handlers();
 
     let app = build_app();
     let matches = app.get_matches();
@@ -190,13 +191,13 @@ fn main() {
             match result {
                 Ok(output) => {
                     if !output.status.success() {
-                        std::process::exit(command_utils::exit_code(&output.status));
+                        signals::exit(command_utils::exit_code(&output.status));
                     }
                 }
                 Err(err) => {
                     // with its causes, such as "Permission denied"
-                    eprintln!("{:#}", err);
-                    std::process::exit(1);
+                    print_error(&format!("{:#}", err));
+                    signals::exit(err.current_context().exit_code());
                 }
             }
             return;
@@ -226,15 +227,16 @@ fn main() {
                 }
                 // propagate the exit code of the failed task
                 if let KeeperError::TaskFailed(task_name, code) = err.current_context() {
-                    eprintln!(
-                        "{}",
-                        format!("[tk] task {} failed with exit code {}", task_name, code)
-                            .bold()
-                            .red()
-                    );
-                    std::process::exit(*code);
+                    let message = format!("[tk] task {} failed with exit code {}", task_name, code);
+                    print_error(&message.bold().red().to_string());
+                    signals::exit(*code);
                 }
-                eprintln!("{:#}", err);
+                if let KeeperError::Interrupted = err.current_context() {
+                    let message = "[tk] interrupted, and the remaining tasks are not executed";
+                    print_error(&message.bold().red().to_string());
+                    signals::exit(err.current_context().exit_code());
+                }
+                print_error(&format!("{:#}", err));
                 std::process::exit(1);
             }
         }
@@ -244,6 +246,12 @@ fn main() {
     // display tasks
     reset_path_env();
     list_tasks(task_runner);
+}
+
+/// Print the reason why a task failed. Unlike `eprintln!`, it never panics if stderr is not available any more,
+/// because the terminal may have been closed while the task was running, see `signals`.
+fn print_error(message: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", message);
 }
 
 /// Exit with 1 if `--runner` is neither a task runner nor a package manager, such as a typo.

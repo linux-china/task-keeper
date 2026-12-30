@@ -60,12 +60,14 @@ pub struct Manager {
     pub tool: Tool,
     /// Script of the project that is preferred to the command in PATH, such as `gradlew`
     wrapper: Option<&'static str>,
+    /// Script of the project that can't be replaced by the command in PATH, such as `bld`
+    required_wrapper: Option<&'static str>,
     run_task: ManagerTask,
 }
 
 impl Manager {
     const fn new(name: &'static str, is_available: fn() -> bool, tool: Tool, run_task: ManagerTask) -> Self {
-        Manager { name, is_available, tool, wrapper: None, run_task }
+        Manager { name, is_available, tool, wrapper: None, required_wrapper: None, run_task }
     }
 
     const fn with_wrapper(mut self, wrapper: &'static str) -> Self {
@@ -73,9 +75,22 @@ impl Manager {
         self
     }
 
+    const fn with_required_wrapper(mut self, wrapper: &'static str) -> Self {
+        self.required_wrapper = Some(wrapper);
+        self
+    }
+
     /// Message if the project file exists, but the command required by it is not available
     pub fn describe_missing_tool(&self) -> Option<String> {
-        (!(self.tool.is_available)()).then(|| self.tool.describe_missing(get_manager_file_name(self.name)))
+        if (self.tool.is_available)() {
+            return None;
+        }
+        // nothing should be installed if the script only has no execute permission
+        let problem = match self.required_wrapper.filter(|wrapper| is_not_executable(wrapper)) {
+            Some(wrapper) => format!("./{0} is not executable, please run `chmod +x {0}`", wrapper),
+            None => self.tool.describe_missing(get_manager_file_name(self.name)),
+        };
+        Some(problem)
     }
 
     /// Message if the wrapper is ignored
@@ -105,7 +120,8 @@ pub const MANAGERS: &'static [Manager] = &[
         kotlin_toolchain::is_available,
         Tool::new("Kotlin Toolchain", "https://kotlin-toolchain.org/", kotlin_toolchain::is_command_available),
         kotlin_toolchain::run_task,
-    ),
+    )
+    .with_required_wrapper("kotlin"),
     Manager::new(
         "sbt",
         sbt::is_available,
@@ -117,7 +133,8 @@ pub const MANAGERS: &'static [Manager] = &[
         bld::is_available,
         Tool::new("bld", "https://rife2.com/bld", bld::is_command_available),
         bld::run_task,
-    ),
+    )
+    .with_required_wrapper("bld"),
     Manager::new(
         "npm",
         npm::is_available,
@@ -241,12 +258,17 @@ pub const MANAGERS: &'static [Manager] = &[
     ),
 ];
 
-/// Tell why the wrapper of the project, such as `gradlew`, is ignored: it has no execute permission, which is
-/// usual if it was committed on Windows. There is no such permission on Windows.
-fn get_wrapper_problem(wrapper: &str) -> Option<String> {
+/// The wrapper of the project, such as `gradlew`, exists but has no execute permission, which is usual if it was
+/// committed on Windows. There is no such permission on Windows.
+fn is_not_executable(wrapper: &str) -> bool {
     let path = format!("./{}", wrapper);
-    let ignored = cfg!(unix) && Path::new(&path).is_file() && which(&path).is_err();
-    ignored.then(|| format!("{} is ignored because it's not executable, please run `chmod +x {}`", path, wrapper))
+    cfg!(unix) && Path::new(&path).is_file() && which(&path).is_err()
+}
+
+/// Tell why the wrapper of the project is ignored, and the command in PATH is used instead
+fn get_wrapper_problem(wrapper: &str) -> Option<String> {
+    is_not_executable(wrapper)
+        .then(|| format!("./{0} is ignored because it's not executable, please run `chmod +x {0}`", wrapper))
 }
 
 /// The command in PATH may be another version, so the user should know that it's used instead of the wrapper.

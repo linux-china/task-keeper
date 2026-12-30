@@ -185,10 +185,10 @@ pub fn run_task(
 pub fn get_runner_file_name(runner: &str) -> &'static str {
     match runner {
         "ant" => "build.xml",
-        "rake" => "Rakefile",
+        "rake" => rakefile::find_task_file().unwrap_or("Rakefile"),
         "jake" => "jakefile.js",
-        "gulp" => "gulpfile.js",
-        "grunt" => "Gruntfile.js",
+        "gulp" => gulpfile::find_task_file().unwrap_or("gulpfile.js"),
+        "grunt" => gruntfile::find_task_file().unwrap_or("Gruntfile.js"),
         "invoke" => "tasks.py",
         "task" => taskfileyml::find_task_file().unwrap_or("Taskfile.yml"),
         "cargo-make" => "Makefile.toml",

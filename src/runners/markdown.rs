@@ -44,6 +44,8 @@ fn parse_tasks(readme_md: &str) -> Vec<Task> {
         let runner2 = match language {
             "javascript" | "typescript" => find_js_engine(&classes),
             "shell" | "sh" => "sh".to_owned(),
+            // not `sh`, which may be dash without `[[ ]]`, arrays etc.
+            "bash" => "bash".to_owned(),
             "java" | "jshelllanguage" => "java".to_owned(),
             "kotlin" => "kt".to_owned(),
             "groovy" => "groovy".to_owned(),
@@ -166,7 +168,7 @@ fn parse_task_from_code_block(
     // the script runs as it's written: blank lines, comments and indentation matter in a heredoc
     // dedent first: a stripped prompt has no indentation, so nothing would be shared with the other lines
     let mut lines = dedent(code_block.lines().collect());
-    if runner2 == "sh" {
+    if matches!(runner2, "sh" | "bash") {
         // `$` is code in other languages, e.g. `$ = cheerio.load(html)`, or text of a multi-line string
         lines = lines.into_iter().map(strip_prompt).collect();
     }
@@ -222,22 +224,23 @@ pub fn run_task(
             stderr: None,
         })
     } else {
-        run_shell_code_block(&code_block, task_args, global_args, verbose)
+        run_shell_code_block(&runner2, &code_block, task_args, global_args, verbose)
     }
 }
 
-/// Run the whole block by one shell, so that `cd`, `export` and variables carry over to the next lines,
-/// and `-e` stops at the first failed line with its exit code.
+/// Run the whole block by one shell, `sh` or `bash`, so that `cd`, `export` and variables carry over to the next
+/// lines, and `-e` stops at the first failed line with its exit code.
 /// `-c` rather than the block on stdin, which would leave `read` or `cat` in the block reading the rest of the block.
 /// Task arguments are the positional parameters `$1`, `$2`, `$@` of the block, and `$0` is `tk`.
 /// Global options are those of the shell, such as `-x`.
 fn run_shell_code_block(
+    shell: &str,
     code_block: &str,
     task_args: &[&str],
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    if cfg!(target_os = "windows") && !is_command_available("sh") {
+    if cfg!(target_os = "windows") && !is_command_available(shell) {
         // no POSIX shell, e.g. without Git for Windows: cmd stops at the first failed line too
         let command_line = shell_command_lines(code_block).join(" && ");
         let args = [task_args, global_args].concat();
@@ -247,7 +250,7 @@ fn run_shell_code_block(
         return run_command_by_cmd(&command_line, verbose);
     }
     let args = [global_args, &["-e", "-c", code_block, "tk"], task_args].concat();
-    run_command("sh", &args, verbose)
+    run_command(shell, &args, verbose)
 }
 
 #[derive(Logos, Debug, PartialEq)]
@@ -442,7 +445,7 @@ mod tests {
         for info in ["javascript {#demo .node}", "typescript {#demo}", "java {#demo}", "kotlin {#demo}", "groovy {#demo}"] {
             assert_eq!(block(info, code), code, "{info}");
         }
-        for info in ["shell {#demo}", "sh {#demo}"] {
+        for info in ["shell {#demo}", "sh {#demo}", "bash {#demo}"] {
             assert_eq!(block(info, "$ echo hi\n$ echo $HOME"), "echo hi\necho $HOME", "{info}");
         }
     }
@@ -467,7 +470,7 @@ mod tests {
             assert_eq!(tasks.len(), 1, "{text}");
             let file = tempfile::NamedTempFile::new().unwrap();
             let path = file.path().to_str().unwrap();
-            let output = run_shell_code_block(tasks[0].code_block.as_deref().unwrap(), &[path], &[], false).unwrap();
+            let output = run_shell_code_block("sh", tasks[0].code_block.as_deref().unwrap(), &[path], &[], false).unwrap();
             assert!(output.status.success(), "{text}");
             assert_eq!(std::fs::read_to_string(path).unwrap(), expected, "{text}");
         }
@@ -496,16 +499,20 @@ mod tests {
     #[cfg(unix)]
     fn test_run_shell_code_block() {
         // state carries over between lines
-        let output = run_shell_code_block("cd /\nX=1\ntest \"$(pwd)\" = / && test \"$X\" = 1", &[], &[], false).unwrap();
+        let output = run_shell_code_block("sh", "cd /\nX=1\ntest \"$(pwd)\" = / && test \"$X\" = 1", &[], &[], false).unwrap();
         assert!(output.status.success());
         // stops at the first failed line with its exit code
-        let output = run_shell_code_block("false\necho should-not-run", &[], &[], false).unwrap();
+        let output = run_shell_code_block("sh", "false\necho should-not-run", &[], &[], false).unwrap();
         assert!(!output.status.success());
         // task arguments are the positional parameters
-        let output = run_shell_code_block("test \"$1\" = x1 && test \"$#\" = 2", &["x1", "a b"], &[], false).unwrap();
+        let output = run_shell_code_block("sh", "test \"$1\" = x1 && test \"$#\" = 2", &["x1", "a b"], &[], false).unwrap();
+        assert!(output.status.success());
+        // syntax of bash
+        let code = "names=(a \"b c\")\n[[ ${#names[@]} == 2 && $1 == x* ]]";
+        let output = run_shell_code_block("bash", code, &["x1"], &[], false).unwrap();
         assert!(output.status.success());
         // heredoc keeps the indentation of its content
-        let output = run_shell_code_block("test \"$(cat <<EOF\n  indented\nEOF\n)\" = \"  indented\"", &[], &[], false).unwrap();
+        let output = run_shell_code_block("sh", "test \"$(cat <<EOF\n  indented\nEOF\n)\" = \"  indented\"", &[], &[], false).unwrap();
         assert!(output.status.success());
     }
 
