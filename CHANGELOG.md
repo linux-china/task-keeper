@@ -151,6 +151,11 @@
   ones without `--allow-private`, such as `tk setup -- --allow-private`
 - cargo-make: list tasks of makefiles given by `extend`, instead of `no tasks found`. `tk clean` ran `cargo clean` if `clean` was
   in such a file. If the file is missing, it's reported, because cargo-make can't run any task in this case
+- Ant: list targets of files given by `<import>` and `<include>`, and `<extension-point>`, instead of `no tasks found`.
+  `tk clean` ran `cargo clean` if `clean` was in such a file. Names with the prefix, such as `common.clean`, can be executed too.
+  If a file can't be found without Ant, such as `${common.dir}/build.xml`, targets are listed by `ant -p -v`, which is slower and
+  executes tasks at the top level. If it requires `-Dcommon.dir=...`, please use the environment variable `ANT_ARGS`
+- Ant: internal targets, such as `-init`, are no longer listed, because Ant can't execute them: `Unknown argument: -init`
 - Maven: support `<java.version>1.8</java.version>` in `pom.xml`, which was ignored, so the default JDK was used even if JDK 8 is
   installed. `maven.compiler.release` and `maven.compiler.source` are supported too if there is no `java.version`, so tasks may
   run with another installed JDK than before. Please use `.java-version` or `.sdkmanrc` to choose a different one
