@@ -90,6 +90,26 @@ fn test_gradle_toolchain_without_default_jdk() {
     assert_eq!(get_java_home(dir.path(), None), INSTALLED_JDK);
 }
 
+/// `1.8` is Java 8, whose directory is `8.0.x`.
+#[test]
+fn test_java_8_of_pom() {
+    let jdk8 = ".sdkman/candidates/java/8.0.392-tem";
+    for (property, version, java_home) in [
+        ("java.version", "8", jdk8),
+        ("java.version", "1.8", jdk8),
+        ("maven.compiler.source", "1.8", jdk8),
+        ("maven.compiler.source", "11", INSTALLED_JDK),
+        ("maven.compiler.release", "11", INSTALLED_JDK),
+        // JDK 8 doesn't support it
+        ("maven.compiler.release", "8", "jdk21"),
+    ] {
+        let dir = create_project(&[("pom.xml", &format!("<project><{property}>{version}</{property}></project>"))]);
+        write_jdk(&dir.path().join(jdk8).join("bin/java"), "1.8.0_392");
+        write_jdk(&dir.path().join("jdk21/bin/java"), "21.0.8");
+        assert_eq!(get_java_home(dir.path(), Some("jdk21")), java_home, "{property} {version}");
+    }
+}
+
 /// These versions are those to run the build tool.
 #[test]
 fn test_required_jdk_overrides_default_jdk() {

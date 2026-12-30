@@ -18,9 +18,13 @@ pub fn is_available() -> bool {
 
 /// JDK version in `.java-version`
 fn read_java_version_file() -> Option<String> {
-    let version = read_version_file(".java-version")?;
-    // `1.8` is Java 8, and used by jenv
-    Some(version.strip_prefix("1.").unwrap_or(&version).to_string())
+    // `1.8` is used by jenv
+    Some(strip_legacy_prefix(&read_version_file(".java-version")?).to_owned())
+}
+
+/// `1.8` is Java 8, and `1.8.0_392` is `8.0_392`
+fn strip_legacy_prefix(version: &str) -> &str {
+    version.strip_prefix("1.").unwrap_or(version)
 }
 
 /// JDK version in `.java-version` or `.sdkmanrc`
@@ -48,8 +52,19 @@ pub fn get_default_version() -> Option<String> {
     get_required_version().or_else(|| get_build_version().map(|(_, version)| version))
 }
 
+/// `java.version` is the property of Spring Boot, and the others are those of the compiler plugin of Maven.
+/// The next one is used if it's not a number, such as `${jdk.version}`.
 fn extract_java_version_from_pom(xml: &str) -> Option<String> {
-    extract_java_version(xml, "<java.version>", "</java.version")
+    let extract = |property: &str| extract_java_version(xml, &format!("<{}>", property), &format!("</{}", property));
+    if let Some(version) = extract("java.version") {
+        return Some(version);
+    }
+    match extract("maven.compiler.release") {
+        // JDK 8 doesn't have `--release`, so it's for newer JDKs to compile for Java 8
+        Some(release) if release.parse::<u32>().is_ok_and(|release| release < 9) => None,
+        Some(release) => Some(release),
+        None => extract("maven.compiler.source"),
+    }
 }
 
 /// Both `JavaLanguageVersion.of(21)` and `JavaLanguageVersion.of("21")` are valid.
@@ -58,7 +73,7 @@ fn extract_java_version_from_gradle(code: &str) -> Option<String> {
 }
 
 /// Java version between `start` and the first `end` after it, which may be quoted.
-/// `None` if `end` is missing, or it's not a number.
+/// It's `8` for `1.8`, and `None` if `end` is missing, or it's not a number.
 fn extract_java_version(text: &str, start: &str, end: &str) -> Option<String> {
     let (_, rest) = text.split_once(start)?;
     let (java_version, _) = rest.split_once(end)?;
@@ -67,6 +82,7 @@ fn extract_java_version(text: &str, start: &str, end: &str) -> Option<String> {
         .into_iter()
         .find_map(|quote| java_version.strip_prefix(quote)?.strip_suffix(quote))
         .unwrap_or(java_version);
+    let java_version = strip_legacy_prefix(java_version);
     java_version
         .parse::<u32>()
         .is_ok()
@@ -164,8 +180,7 @@ fn get_system_version() -> Option<String> {
         _ => "java".to_owned(),
     };
     let version = get_command_version(&java, "-version", "version \"")?;
-    // Java 8 is `1.8.0_392`
-    Some(version.strip_prefix("1.").unwrap_or(&version).to_string())
+    Some(strip_legacy_prefix(&version).to_owned())
 }
 
 fn reset_java_home(java_home_path: &PathBuf) {
@@ -225,6 +240,29 @@ mod tests {
         assert_eq!(Some("21".to_string()), extract_java_version_from_pom(xml));
         for xml in ["", "<java.version>", "<java.version>21\n</properties>", "</java.version><java.version>21"] {
             assert_eq!(None, extract_java_version_from_pom(xml), "{}", xml);
+        }
+    }
+
+    #[test]
+    fn test_extract_java_version_from_properties_of_pom() {
+        for (properties, version) in [
+            (&[("java.version", "1.8")][..], Some("8")),
+            (&[("java.version", " 1.8 ")], Some("8")),
+            (&[("java.version", "1.8.0")], None),
+            (&[("java.version", "1.")], None),
+            (&[("maven.compiler.release", "17")], Some("17")),
+            (&[("maven.compiler.source", "1.8"), ("maven.compiler.target", "1.8")], Some("8")),
+            (&[("maven.compiler.source", "11"), ("maven.compiler.release", "17")], Some("17")),
+            (&[("maven.compiler.release", "17"), ("java.version", "21")], Some("21")),
+            (&[("maven.compiler.release", "${java.version}"), ("java.version", "21")], Some("21")),
+            (&[("java.version", "${jdk}"), ("maven.compiler.release", "${jdk}"), ("maven.compiler.source", "11")], Some("11")),
+            (&[("maven.compiler.target", "11")], None),
+            // JDK 9 or later is required
+            (&[("maven.compiler.source", "1.8"), ("maven.compiler.release", "8")], None),
+            (&[("java.version", "1.8"), ("maven.compiler.release", "8")], Some("8")),
+        ] {
+            let xml: String = properties.iter().map(|(name, value)| format!("<{name}>{value}</{name}>\n")).collect();
+            assert_eq!(extract_java_version_from_pom(&xml).as_deref(), version, "{xml}");
         }
     }
 

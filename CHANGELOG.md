@@ -134,6 +134,9 @@
   ones without `--allow-private`, such as `tk setup -- --allow-private`
 - cargo-make: list tasks of makefiles given by `extend`, instead of `no tasks found`. `tk clean` ran `cargo clean` if `clean` was
   in such a file. If the file is missing, it's reported, because cargo-make can't run any task in this case
+- Maven: support `<java.version>1.8</java.version>` in `pom.xml`, which was ignored, so the default JDK was used even if JDK 8 is
+  installed. `maven.compiler.release` and `maven.compiler.source` are supported too if there is no `java.version`, so tasks may
+  run with another installed JDK than before. Please use `.java-version` or `.sdkmanrc` to choose a different one
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
