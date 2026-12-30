@@ -215,6 +215,8 @@ Available
 * If `npm-check` command available, `npm-check -u` will be used as `outdated` task.
 * `yarn`, `pnpm`, `bun` support: detected by `packageManager` of `package.json`, or the lock file. For a package of a monorepo,
   they are looked up in parent directories until the root of the workspace or the Git repository, and the nearest one is used.
+* Hooks, such as `prebuild` and `postbuild` of `build`, are not listed, but `tk prebuild` works. They are listed for Yarn 2+, and
+  pnpm 8 or earlier declared by `packageManager`, which don't execute them with `build` by default.
 
 ### Cargo
 

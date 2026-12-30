@@ -1,6 +1,7 @@
 use error_stack::Report;
+use std::collections::BTreeMap;
 use crate::command_utils::{run_command, CommandOutput};
-use crate::common::{get_npm_command, parse_package_json};
+use crate::common::{find_node_package_manager, get_npm_command, parse_package_json};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -19,18 +20,22 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    parse_package_json().map(|package_json| {
-        package_json
-            .scripts
-            .map(|scripts| {
-                scripts
-                    .iter()
-                    .filter(|(name, _)| !is_hook_script(name, |n| scripts.contains_key(n)))
-                    .map(|(name, command)| task!(name, "npm", command))
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![])
-    })
+    let package_json = parse_package_json()?;
+    let runs_hooks = find_node_package_manager(&package_json).runs_hook_scripts();
+    Ok(parse_tasks(&package_json.scripts.unwrap_or_default(), runs_hooks))
+}
+
+/// Hooks are hidden if the package manager executes them with their script, but they can be executed by name.
+/// Otherwise they are normal scripts.
+fn parse_tasks(scripts: &BTreeMap<String, String>, runs_hooks: bool) -> Vec<Task> {
+    scripts
+        .iter()
+        .map(|(name, command)| {
+            let mut task = task!(name, "npm", command);
+            task.hidden = runs_hooks && is_hook_script(name, |n| scripts.contains_key(n));
+            task
+        })
+        .collect()
 }
 
 /// `preX`/`postX` are npm hooks only when script `X` exists, e.g. `prebuild` for `build`,
@@ -87,6 +92,26 @@ mod tests {
         assert!(!is_hook_script("postcss", has_script));
         assert!(!is_hook_script("prepare", has_script));
         assert!(!is_hook_script("build", has_script));
+    }
+
+    #[test]
+    fn test_parse_tasks() {
+        let names = ["build", "postbuild", "prebuild", "prepare", "preview"];
+        let scripts = names.iter().map(|name| (name.to_string(), format!("echo {name}"))).collect();
+        let parse = |runs_hooks: bool, hidden: bool| -> Vec<(String, String)> {
+            parse_tasks(&scripts, runs_hooks)
+                .into_iter()
+                .filter(|task| task.hidden == hidden)
+                .map(|task| (task.name, task.description))
+                .collect()
+        };
+        let tasks = |names: &[&str]| -> Vec<(String, String)> {
+            names.iter().map(|name| (name.to_string(), format!("echo {name}"))).collect()
+        };
+        assert_eq!(parse(true, false), tasks(&["build", "prepare", "preview"]));
+        assert_eq!(parse(true, true), tasks(&["postbuild", "prebuild"]));
+        assert_eq!(parse(false, false), tasks(&names));
+        assert_eq!(parse(false, true), []);
     }
 
     #[test]

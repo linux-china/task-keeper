@@ -375,6 +375,38 @@ fn test_package_of_monorepo() {
     }
 }
 
+/// `prebuild` and `postbuild` are executed with `build` by some package managers. They are not listed in this case,
+/// but can still be executed by name.
+#[test]
+fn test_hook_scripts() {
+    let scripts = r#""scripts": {"prebuild": "a", "build": "b", "postbuild": "c", "preview": "d"}"#;
+    let hidden = "build preview";
+    let listed = "build postbuild prebuild preview";
+    for (package_manager, command, summary) in [
+        ("npm@10.9.3", "npm", hidden),
+        ("yarn@1.22.22", "yarn", hidden),
+        ("bun@1.3.0", "bun", hidden),
+        ("pnpm@10.18.0", "pnpm", hidden),
+        // they are normal scripts
+        ("yarn@4.9.2", "yarn", listed),
+        ("pnpm@8.15.9", "pnpm", listed),
+    ] {
+        let dir = create_project(&[], &[command]);
+        let package_json = format!(r#"{{"packageManager": "{package_manager}", {scripts}}}"#);
+        std::fs::write(dir.path().join("package.json"), package_json).unwrap();
+        let (_, stdout) = run_tk(dir.path(), &["-r", "npm", "--summary"]);
+        let mut names: Vec<&str> = stdout.split_whitespace().collect();
+        names.sort();
+        assert_eq!(names.join(" "), summary, "{package_manager}");
+        for script in ["prebuild", "build", "postbuild"] {
+            assert_executed(dir.path(), &[script], &format!("{command} executed: run {script}"));
+        }
+        let output = tk_command(dir.path(), &["prepreview"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("no tasks found: prepreview"), "{output:?}");
+    }
+}
+
 /// `uv tool install poetry` installs it to `~/.local/bin`, which may not be in PATH.
 #[test]
 fn test_poetry_installed_by_uv() {

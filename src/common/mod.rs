@@ -75,6 +75,39 @@ pub struct NodePackageManager {
     pub dir: PathBuf,
 }
 
+impl NodePackageManager {
+    /// Major version of `packageManager`, or `None` if it has no version
+    fn declared_major_version(&self) -> Option<u32> {
+        let (_, version) = self.declaration.split_once('@')?;
+        version.split('.').next()?.parse().ok()
+    }
+
+    /// Major version of Yarn from `packageManager`, such as `yarn@4.9.2`. If it has no version, the lock file
+    /// tells Yarn 1 from the later ones, whose commands are different.
+    pub fn yarn_major_version(&self) -> u32 {
+        self.declared_major_version().unwrap_or_else(|| {
+            let yarn_lock = fs::read_to_string(self.dir.join("yarn.lock")).unwrap_or_default();
+            if yarn_lock.lines().any(|line| line.starts_with("__metadata:")) {
+                4
+            } else {
+                1
+            }
+        })
+    }
+
+    /// Whether `prebuild` and `postbuild` are executed with the script `build`.
+    ///
+    /// Yarn 2+ never does it, and pnpm does it by default since version 9. The latest pnpm is assumed if there is
+    /// no version, and `enable-pre-post-scripts` of pnpm is ignored.
+    pub fn runs_hook_scripts(&self) -> bool {
+        match self.command {
+            "yarn" => self.yarn_major_version() < 2,
+            "pnpm" => self.declared_major_version().is_none_or(|version| version >= 9),
+            _ => true,
+        }
+    }
+}
+
 pub fn get_npm_command(package_json: &PackageJson) -> &'static str {
     find_node_package_manager(package_json).command
 }
@@ -275,6 +308,46 @@ mod tests {
             (&[("yarn.lock", ""), ("package.json", "{}"), member], "npm", "packages/a"),
         ] {
             assert_eq!(detect_package_manager(files, "packages/a"), (command, dir.to_owned()), "{files:?}");
+        }
+    }
+
+    #[test]
+    fn test_versions_of_node_package_manager() {
+        let classic_lock = "# yarn lockfile v1\n\n\nms@2.0.0:\n  version \"2.0.0\"\n";
+        let berry_lock = "# This file is generated\n\n__metadata:\n  version: 8\n";
+        let create = |command: &'static str, declaration: &str, yarn_lock: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("yarn.lock"), yarn_lock).unwrap();
+            let package_manager =
+                NodePackageManager { command, declaration: declaration.to_owned(), dir: dir.path().to_owned() };
+            (dir, package_manager)
+        };
+        for (declaration, yarn_lock, version) in [
+            ("yarn@1.22.22", "", 1),
+            ("yarn@3.8.7+sha256.abc", "", 3),
+            ("yarn@4.9.2", classic_lock, 4),
+            ("yarn@10.0.0", "", 10),
+            // no version in package.json
+            ("", classic_lock, 1),
+            ("", berry_lock, 4),
+            ("yarn", berry_lock, 4),
+            ("", "", 1),
+        ] {
+            let (_dir, yarn) = create("yarn", declaration, yarn_lock);
+            assert_eq!(yarn.yarn_major_version(), version, "{declaration} {yarn_lock}");
+            assert_eq!(yarn.runs_hook_scripts(), version == 1, "{declaration} {yarn_lock}");
+        }
+        for (command, declaration, runs_hooks) in [
+            ("npm", "", true),
+            ("npm", "npm@8.19.4", true),
+            ("bun", "bun@1.3.0", true),
+            ("pnpm", "pnpm@8.15.9", false),
+            ("pnpm", "pnpm@9.0.0", true),
+            ("pnpm", "pnpm@10.18.0+sha512.abc", true),
+            ("pnpm", "pnpm", true),
+            ("pnpm", "", true),
+        ] {
+            assert_eq!(create(command, declaration, "").1.runs_hook_scripts(), runs_hooks, "{command} {declaration}");
         }
     }
 

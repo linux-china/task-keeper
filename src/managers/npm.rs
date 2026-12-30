@@ -1,5 +1,5 @@
 use crate::command_utils::{run_command_line_with_args, CommandOutput};
-use crate::common::{find_node_package_manager, get_npm_command, parse_package_json, NodePackageManager};
+use crate::common::{find_node_package_manager, get_npm_command, parse_package_json};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -23,7 +23,8 @@ pub fn is_command_available() -> bool {
 
 pub fn get_task_command_map() -> HashMap<String, String> {
     let package_json = parse_package_json().unwrap_or_default();
-    let NodePackageManager { command: package_manager, declaration, dir } = find_node_package_manager(&package_json);
+    let node_package_manager = find_node_package_manager(&package_json);
+    let package_manager = node_package_manager.command;
     let scripts = &package_json.scripts.unwrap_or_default();
     let mut task_command_map = HashMap::new();
     task_command_map.insert(
@@ -73,8 +74,7 @@ pub fn get_task_command_map() -> HashMap<String, String> {
     task_command_map.insert("update".to_string(), format!("{} update", package_manager));
 
     if package_manager == "yarn" {
-        let yarn_lock = std::fs::read_to_string(dir.join("yarn.lock")).unwrap_or_default();
-        let major_version = get_yarn_major_version(&declaration, &yarn_lock);
+        let major_version = node_package_manager.yarn_major_version();
         if major_version < 2 {
             task_command_map.insert("update".to_string(), "yarn upgrade".to_string());
         } else {
@@ -112,22 +112,6 @@ pub fn run_task(
     }
 }
 
-/// Major version of Yarn from `packageManager`, such as `yarn@4.9.2`. If it has no version, the lock file
-/// tells Yarn 1 from the later ones, whose commands are different.
-fn get_yarn_major_version(package_manager: &str, yarn_lock: &str) -> u32 {
-    package_manager
-        .strip_prefix("yarn@")
-        .and_then(|version| version.split('.').next())
-        .and_then(|major| major.parse().ok())
-        .unwrap_or_else(|| {
-            if yarn_lock.lines().any(|line| line.starts_with("__metadata:")) {
-                4
-            } else {
-                1
-            }
-        })
-}
-
 fn place_args<'a>(command_line: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
     // npm takes options after `npm run <script>` as its own, unlike pnpm, yarn and bun
     if !args.is_empty() && command_line.starts_with("npm run ") {
@@ -143,21 +127,6 @@ fn place_args<'a>(command_line: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_get_yarn_major_version() {
-        let classic_lock = "# yarn lockfile v1\n\n\nms@2.0.0:\n  version \"2.0.0\"\n";
-        let berry_lock = "# This file is generated\n\n__metadata:\n  version: 8\n";
-        assert_eq!(get_yarn_major_version("yarn@1.22.22", ""), 1);
-        assert_eq!(get_yarn_major_version("yarn@3.8.7+sha256.abc", ""), 3);
-        assert_eq!(get_yarn_major_version("yarn@4.9.2", classic_lock), 4);
-        assert_eq!(get_yarn_major_version("yarn@10.0.0", ""), 10);
-        // no version in package.json
-        assert_eq!(get_yarn_major_version("", classic_lock), 1);
-        assert_eq!(get_yarn_major_version("", berry_lock), 4);
-        assert_eq!(get_yarn_major_version("yarn", berry_lock), 4);
-        assert_eq!(get_yarn_major_version("", ""), 1);
-    }
 
     #[test]
     fn test_place_args() {

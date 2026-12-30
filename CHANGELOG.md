@@ -91,6 +91,8 @@
 - npm: use pnpm, Yarn or Bun in packages of a monorepo, such as `packages/a`, if the root of the workspace or the Git repository
   uses it, instead of `npm install`, which created `package-lock.json` and changed `node_modules` of the other one. Please
   delete such a `package-lock.json` in the package, otherwise npm is still used
+- npm: hooks, such as `prebuild` and `postbuild` of `build`, can be executed by name, such as `tk prebuild`, instead of
+  `no tasks found`. They still aren't listed, except for Yarn 2+ and pnpm 8 or earlier, which don't execute them with `build`
 - Poetry: `tk install` and `tk --doctor` find Poetry installed by `uv tool install poetry` even if `~/.local/bin` is not in
   `PATH`, as for running scripts. If there is another one in `PATH`, `tk install` uses that of uv too, as scripts do
 - poe and Poetry: descriptions of tasks are no longer displayed with quotes, such as `"Say hi"`. poe tasks without `help` display
