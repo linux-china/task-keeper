@@ -32,6 +32,7 @@ pub mod swift;
 pub mod uv;
 pub mod xmake;
 pub mod zig;
+pub mod blood;
 
 pub const COMMANDS: &'static [&'static str] = &[
     "sync",
@@ -128,6 +129,12 @@ pub const MANAGERS: &'static [Manager] = &[
         cargo::is_available,
         Tool::new("cargo", "https://doc.rust-lang.org/cargo/", cargo::is_command_available),
         cargo::run_task,
+    ),
+    Manager::new(
+        "blood",
+        blood::is_available,
+        Tool::new("blood", "https://blood-lang.org/", blood::is_command_available),
+        blood::run_task,
     ),
     Manager::new(
         "composer",
@@ -271,6 +278,7 @@ pub fn get_manager_file_name(runner: &str) -> &'static str {
         "bld" => "bld",
         "npm" => "package.json",
         "cargo" => "Cargo.toml",
+        "blood" => "package.blood",
         "cmake" => "CMakeLists.txt, conanfile.txt",
         "meson" => "meson.build",
         "composer" => "composer.json",
@@ -301,6 +309,7 @@ pub fn get_manager_web_url(runner: &str) -> &'static str {
         "bld" => "https://rife2.com/bld",
         "npm" => "https://nodejs.org",
         "cargo" => "https://doc.rust-lang.org/cargo/",
+        "blood" => "https://blood-lang.org/",
         "cmake" => "https://cmake.org/",
         "meson" => "https://mesonbuild.com/",
         "composer" => "https://getcomposer.org",
@@ -332,6 +341,7 @@ pub fn get_manager_command_map(runner: &str) -> BTreeMap<String, String> {
         "bld" => bld::get_task_command_map(),
         "npm" => npm::get_task_command_map(),
         "cargo" => cargo::get_task_command_map(),
+        "blood" => blood::get_task_command_map(),
         "composer" => composer::get_task_command_map(),
         "go" => golang::get_task_command_map(),
         "cmake" => cmakeconan::get_task_command_map(),
