@@ -82,7 +82,8 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * VS Code Tasks(.vscode/tasks.json): https://code.visualstudio.com/docs/editor/tasks . `shell`, `process` and `npm` tasks are
   supported. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`
 * zed Tasks: https://zed.dev/docs/tasks
-* poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet
+* poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet .
+  Private tasks, such as `_build`, are not listed, because poe refuses to execute them directly
 * argc: a Bash-based command runner https://github.com/sigoden/argc
 * Amber: A language compiled to bsh/zsh/ksh https://amber-lang.com/
 * nur: a task runner based on nu shell https://github.com/ddanier/nur

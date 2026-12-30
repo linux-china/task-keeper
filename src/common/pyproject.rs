@@ -68,35 +68,69 @@ fn convert_toml_value(value: &toml::Value) -> String {
 }
 
 impl PeoTasks {
+    /// Names and descriptions of tasks. Private ones, such as `_build`, are excluded instead of hidden,
+    /// because poe refuses to execute them by name. They are only for other tasks.
     pub fn get_tasks(&self) -> Option<BTreeMap<String, String>> {
         self.tasks.as_ref().map(|tasks| {
             tasks
                 .iter()
-                .map(|(key, value)| {
-                    let description: String = match value {
-                        toml::Value::String(value) => value.to_string(),
-                        toml::Value::Table(table) => table
-                            .get("help")
-                            .unwrap_or(
-                                table.get("cmd").unwrap_or(
-                                    table
-                                        .get("script")
-                                        .unwrap_or(&toml::Value::String("".to_owned())),
-                                ),
-                            )
-                            .to_string(),
-                        toml::Value::Array(task_sequences) => task_sequences
-                            .iter()
-                            .map(|task_name| task_name.to_string())
-                            .collect::<Vec<String>>()
-                            .join(" && "),
-                        _ => "".to_owned(),
-                    };
-                    return (key.clone(), description);
-                })
+                .filter(|(name, _)| !name.starts_with('_'))
+                .map(|(name, task)| (name.clone(), poe_task_description(task)))
                 .collect()
         })
     }
+}
+
+/// `help` of the task, or what it executes if there is no help
+fn poe_task_description(task: &Value) -> String {
+    task.get("help")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|help| !help.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| poe_task_content(task))
+}
+
+/// What the task executes, such as `pytest` of `{ cmd = "pytest" }`. A table has exactly one key for the task type.
+fn poe_task_content(task: &Value) -> String {
+    match task {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Array(subtasks) => join_poe_subtasks(subtasks, false),
+        Value::Table(table) => {
+            let subtasks = |key: &str| table.get(key).and_then(Value::as_array);
+            if let Some(subtasks) = subtasks("sequence") {
+                join_poe_subtasks(subtasks, false)
+            } else if let Some(subtasks) = subtasks("parallel") {
+                join_poe_subtasks(subtasks, true)
+            } else if table.contains_key("switch") {
+                let control = table.get("control").map(poe_task_content).unwrap_or_default();
+                format!("switch ({control})")
+            } else {
+                ["cmd", "script", "shell", "expr", "ref"]
+                    .iter()
+                    .find_map(|key| table.get(*key).and_then(Value::as_str))
+                    .map(|text| text.trim().to_owned())
+                    .unwrap_or_default()
+            }
+        }
+        _ => "".to_owned(),
+    }
+}
+
+/// `a && b` for a sequence, and `a & b` for parallel tasks
+fn join_poe_subtasks(subtasks: &[Value], parallel: bool) -> String {
+    subtasks
+        .iter()
+        .map(|subtask| match subtask {
+            // an array in a sequence is executed in parallel, and that in parallel tasks is a sequence
+            Value::Array(subtasks) => format!("({})", join_poe_subtasks(subtasks, !parallel)),
+            Value::Table(table) if table.contains_key("sequence") || table.contains_key("parallel") => {
+                format!("({})", poe_task_content(subtask))
+            }
+            _ => poe_task_content(subtask),
+        })
+        .collect::<Vec<String>>()
+        .join(if parallel { " & " } else { " && " })
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -113,10 +147,13 @@ impl ToolPoetry {
                 .map(|(key, value)| {
                     let description: String = match value {
                         toml::Value::String(value) => value.to_string(),
+                        // `reference` is for files, such as `{ reference = "run.sh", type = "file" }`
                         toml::Value::Table(table) => table
                             .get("callable")
-                            .unwrap_or(&toml::Value::String("".to_owned()))
-                            .to_string(),
+                            .or_else(|| table.get("reference"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
                         _ => "".to_owned(),
                     };
                     return (key.clone(), description);
@@ -235,5 +272,92 @@ mod tests {
         let pyproject = PyProjectToml::get_default_project().unwrap();
         println!("{:#?}", pyproject);
         // println!("{:#?}", pyproject.get_poe_tasks());
+    }
+
+    fn assert_descriptions(tasks: Option<BTreeMap<String, String>>, expected: &[(&str, &str)]) {
+        let expected: Vec<(String, String)> =
+            expected.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect();
+        assert_eq!(tasks.unwrap().into_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn test_descriptions_of_poe_tasks() {
+        let pyproject: PyProjectToml = toml::from_str(
+            r#"
+[tool.poe.tasks]
+array = ["plain", "_build", { cmd = "echo inline" }, ["plain", "shell"]]
+blank-help = { help = " ", cmd = "pytest" }
+cmd = { cmd = "pytest -m \"not slow\"" }
+expr = { expr = "1 + 1" }
+help = { help = "Say \"hi\"", cmd = "echo hi" }
+help-of-sequence = { help = "Run all", sequence = ["plain", "shell"] }
+multi-line = { shell = """
+
+echo a
+echo b
+""" }
+parallel = { parallel = ["plain", { ref = "shell" }, ["cmd", "expr"]] }
+plain = "echo \"plain\" 'x'"
+ref = { ref = "plain --flag" }
+script = { script = "demo:main('a')" }
+sequence = { sequence = ["plain", { shell = "echo $HOME" }, { parallel = ["cmd", "expr"] }] }
+shell = { shell = "echo a | cat" }
+unknown = { unknown = "a" }
+_build = "echo private"
+_private = { help = "Private", cmd = "echo private" }
+
+[tool.poe.tasks.switch]
+control = { expr = "sys.platform" }
+[[tool.poe.tasks.switch.switch]]
+case = "linux"
+cmd = "echo linux"
+[[tool.poe.tasks.switch.switch]]
+cmd = "echo other"
+"#,
+        )
+        .unwrap();
+        assert_descriptions(
+            pyproject.get_poe_tasks(),
+            &[
+                ("array", "plain && _build && echo inline && (plain & shell)"),
+                ("blank-help", "pytest"),
+                ("cmd", "pytest -m \"not slow\""),
+                ("expr", "1 + 1"),
+                ("help", "Say \"hi\""),
+                ("help-of-sequence", "Run all"),
+                ("multi-line", "echo a\necho b"),
+                ("parallel", "plain & shell & (cmd && expr)"),
+                ("plain", "echo \"plain\" 'x'"),
+                ("ref", "plain --flag"),
+                ("script", "demo:main('a')"),
+                ("sequence", "plain && echo $HOME && (cmd & expr)"),
+                ("shell", "echo a | cat"),
+                ("switch", "switch (sys.platform)"),
+                ("unknown", ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn test_descriptions_of_poetry_scripts() {
+        let pyproject: PyProjectToml = toml::from_str(
+            r#"
+[tool.poetry.scripts]
+callable = { callable = "demo:test.run", extras = ["test"] }
+extras = { extras = ["test"] }
+file = { reference = "scripts/run.sh", type = "file" }
+serve = "demo:main"
+"#,
+        )
+        .unwrap();
+        assert_descriptions(
+            pyproject.get_poetry_scripts(),
+            &[
+                ("callable", "demo:test.run"),
+                ("extras", ""),
+                ("file", "scripts/run.sh"),
+                ("serve", "demo:main"),
+            ],
+        );
     }
 }

@@ -85,6 +85,10 @@
   delete such a `package-lock.json` in the package, otherwise npm is still used
 - Poetry: `tk install` and `tk --doctor` find Poetry installed by `uv tool install poetry` even if `~/.local/bin` is not in
   `PATH`, as for running scripts. If there is another one in `PATH`, `tk install` uses that of uv too, as scripts do
+- poe and Poetry: descriptions of tasks are no longer displayed with quotes, such as `"Say hi"`. poe tasks without `help` display
+  what they execute, such as `echo a | cat` for `shell` and `lint && test` for `sequence`, instead of `""`
+- poe: private tasks, such as `_build`, are no longer listed, as in `poe --help`. poe refuses to execute them directly, so `tk`
+  reports `no tasks found`
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
