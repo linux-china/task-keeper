@@ -239,7 +239,7 @@ Available. `tk test` runs tests of all packages by `go test ./...`. If packages 
 Available. If `conanfile.txt` or `conanfile.py` detected, `install` and `deps` tasks are available with [Conan 2](https://conan.io).
 
 Default build directory is `cmake-build-debug`, and `cmake-build-release` for `tk release`. You can override both by
-`CMAKE_BINARY_DIR=_build tk build`.
+`CMAKE_BINARY_DIR=_build tk build`. An empty value is the same as unset, and `~/` is expanded.
 
 `tk build` configures the project first if necessary, and always if `CMAKE_BINARY_DIR` is set, because the directory is
 shared with `tk release`. If `conan_toolchain.cmake` is generated in the build directory by `tk install`, it's used as the
@@ -248,7 +248,8 @@ and drops options given before, such as `-DFOO=ON`.
 
 ### Meson
 
-Available
+Available. The build directory is the subdirectory configured by `meson setup`. If there are more, `builddir` is preferred, and
+then the first one by name. If there is none, `builddir` is configured first.
 
 ### Swift
 

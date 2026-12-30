@@ -1,8 +1,8 @@
-use crate::command_utils::{run_command_line, run_command_line_with_args, CommandOutput};
+use crate::command_utils::{quote_path, run_command_line, run_command_line_with_args, CommandOutput};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use which::which;
 
 const DEBUG_DIR: &str = "cmake-build-debug";
@@ -37,6 +37,8 @@ fn get_task_command_map_of(
         "compile".to_string(),
         get_configure_command(dir, cmake_binary_dir, "Debug"),
     );
+    let cmake_binary_dir = quote_path(cmake_binary_dir);
+    let release_binary_dir = quote_path(release_binary_dir);
     task_command_map.insert(
         "build".to_string(),
         format!("cmake --build {}", cmake_binary_dir),
@@ -76,7 +78,7 @@ pub fn run_task(
     let project_dir = Path::new(".");
     if task == "build" {
         let build_dir = get_build_dir(DEBUG_DIR);
-        if std::env::var_os(BINARY_DIR_VAR).is_some()
+        if get_custom_build_dir().is_some()
             || !is_configured(&project_dir.join(&build_dir))
             || find_new_toolchain(project_dir, &build_dir, "Debug").is_some()
         {
@@ -98,13 +100,27 @@ pub fn run_task(
 }
 
 fn get_build_dir(default_dir: &str) -> String {
-    std::env::var(BINARY_DIR_VAR).unwrap_or(default_dir.to_string())
+    get_custom_build_dir().unwrap_or_else(|| default_dir.to_string())
+}
+
+/// The directory given by `CMAKE_BINARY_DIR`. An empty value is the same as unset.
+fn get_custom_build_dir() -> Option<String> {
+    let build_dir = std::env::var(BINARY_DIR_VAR).ok().filter(|dir| !dir.trim().is_empty())?;
+    Some(expand_home(build_dir, dirs::home_dir()))
+}
+
+/// `~/` is not expanded by shells in quotes or `.env`, and CMake would create a directory named `~`.
+fn expand_home(path: String, home: Option<PathBuf>) -> String {
+    match (path.strip_prefix("~/"), home.as_deref().and_then(Path::to_str)) {
+        (Some(child), Some(home)) => format!("{}/{}", home, child),
+        _ => path,
+    }
 }
 
 fn get_configure_command(dir: &Path, build_dir: &str, build_type: &str) -> String {
-    let mut command = format!("cmake -B {} -DCMAKE_BUILD_TYPE={}", build_dir, build_type);
+    let mut command = format!("cmake -B {} -DCMAKE_BUILD_TYPE={}", quote_path(build_dir), build_type);
     if let Some(toolchain) = find_new_toolchain(dir, build_dir, build_type) {
-        command.push_str(&format!(" -DCMAKE_TOOLCHAIN_FILE={}", toolchain));
+        command.push_str(&format!(" -DCMAKE_TOOLCHAIN_FILE={}", quote_path(&toolchain)));
         // CMake only reads the toolchain file when configuring for the first time
         if dir.join(build_dir).join("CMakeCache.txt").exists() {
             command.push_str(" --fresh");
@@ -171,6 +187,14 @@ mod tests {
             assert_eq!(commands["deps"], "conan graph info .");
             std::fs::remove_file(&conan_file).unwrap();
         }
+    }
+
+    #[test]
+    fn test_expand_home() {
+        for (path, expected) in [("~/out", "/home/me/out"), ("~", "~"), ("~me/out", "~me/out"), ("a/~/b", "a/~/b")] {
+            assert_eq!(expand_home(path.to_string(), Some("/home/me".into())), expected);
+        }
+        assert_eq!(expand_home("~/out".to_string(), None), "~/out");
     }
 
     #[test]

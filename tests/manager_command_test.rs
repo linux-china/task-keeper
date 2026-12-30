@@ -214,6 +214,39 @@ fn test_gradle_start() {
     assert!(stdout.contains("gradle: build.gradle - ") && !stdout.contains("start"), "{stdout}");
 }
 
+/// The build directory is that configured by Meson. CMake generates `compile_commands.json` too.
+#[test]
+fn test_meson_build_dir() {
+    let dir = create_project(&["meson.build"], &["meson"]);
+    let dir = dir.path();
+    std::fs::write(dir.join("fake-bin/meson"), "#!/bin/sh\nprintf '<%s>' \"$@\"\necho\n").unwrap();
+    std::fs::create_dir(dir.join("a")).unwrap();
+    std::fs::write(dir.join("a/compile_commands.json"), "[]").unwrap();
+    for (task, command) in [
+        ("sync", ""),
+        ("compile", "<compile><-C><builddir>\n"),
+        ("build", "<compile><-C><builddir>\n"),
+        ("test", "<test><-C><builddir>\n"),
+    ] {
+        let expected = format!("[tk] execute {task} from meson\n<setup><builddir>\n{command}");
+        assert_eq!(run_tk(dir, &[task]), (0, expected));
+    }
+
+    std::fs::create_dir_all(dir.join("my build/meson-private")).unwrap();
+    std::fs::write(dir.join("my build/meson-private/coredata.dat"), "").unwrap();
+    for (args, command) in [
+        (&["sync"][..], "<setup><my build>"),
+        (&["compile"], "<compile><-C><my build>"),
+        (&["build", "--clean"], "<compile><-C><my build><--clean>"),
+        (&["test", "-", "a b"], "<test><-C><my build><a b>"),
+    ] {
+        let expected = format!("[tk] execute {} from meson\n{command}\n", args[0]);
+        assert_eq!(run_tk(dir, args), (0, expected));
+    }
+    let (_, stdout) = run_tk(dir, &["--list"]);
+    assert!(stdout.contains("meson compile -C 'my build'\n"), "{stdout}");
+}
+
 #[test]
 fn test_bazel() {
     for file in ["MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE", "BUILD.bazel", "BUILD"] {

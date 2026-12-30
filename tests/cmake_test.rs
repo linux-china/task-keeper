@@ -52,6 +52,7 @@ fn run_tk(dir: &Path, task: &str, binary_dir: Option<&str>) -> (bool, Vec<String
         .current_dir(dir)
         .env("PATH", path)
         .env("LOG", &log)
+        .env("HOME", dir)
         .env_remove("TK_TASK_ID")
         .env_remove("CMAKE_BINARY_DIR");
     if let Some(binary_dir) = binary_dir {
@@ -119,4 +120,47 @@ fn test_cmake_binary_dir() {
             (true, vec![configure, build.to_string()])
         );
     }
+}
+
+#[test]
+fn test_cmake_binary_dir_with_spaces() {
+    let project = create_project();
+    let dir = project.path();
+    let toolchain = "-DCMAKE_TOOLCHAIN_FILE=my build/conan_toolchain.cmake";
+    for (task, commands) in [
+        ("compile", vec!["cmake -B my build -DCMAKE_BUILD_TYPE=Debug".to_string()]),
+        ("install", vec![]),
+        (
+            "build",
+            vec![
+                format!("cmake -B my build -DCMAKE_BUILD_TYPE=Debug {} --fresh", toolchain),
+                "cmake --build my build".to_string(),
+            ],
+        ),
+        ("clean", vec!["cmake --build my build --target clean".to_string()]),
+    ] {
+        assert_eq!(run_tk(dir, task, Some("my build")), (true, commands), "{}", task);
+        // it's a single argument
+        assert!(dir.join("my build/Makefile").exists() && !dir.join("my").exists(), "{}", task);
+    }
+    assert!(dir.join("my build/conan_toolchain.cmake").exists());
+}
+
+#[test]
+fn test_empty_cmake_binary_dir() {
+    let project = create_project();
+    let dir = project.path();
+    let commands = vec![CONFIGURE.to_string(), BUILD.to_string()];
+    assert_eq!(run_tk(dir, "build", Some("")), (true, commands));
+    // configured already, and the directory is not shared with `release`
+    assert_eq!(run_tk(dir, "build", Some("")), (true, vec![BUILD.to_string()]));
+}
+
+/// `~` is not expanded in `.env` or quotes, and it must not be a directory of the project.
+#[test]
+fn test_cmake_binary_dir_in_home() {
+    let project = create_project();
+    let dir = project.path();
+    assert!(run_tk(dir, "build", Some("~/my build")).0);
+    assert!(dir.join("my build/Makefile").exists() && !dir.join("~").exists());
 }

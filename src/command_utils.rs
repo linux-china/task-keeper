@@ -352,6 +352,12 @@ fn quote_arg(arg: &str) -> Option<String> {
     }
 }
 
+/// Quote a path to be a single argument in a command line, such as a build directory with spaces.
+pub fn quote_path(path: &str) -> String {
+    // only on Windows, where `"` is not allowed in paths, and `\` at the end is not necessary
+    quote_arg(path).unwrap_or_else(|| format!("\"{}\"", path.trim_end_matches('\\')))
+}
+
 /// Quote an argument both for cmd.exe and for programs, which parse the command line by themselves.
 /// They disagree about `"` and `%`, and a backslash before the closing quote escapes it for programs only.
 fn quote_windows_arg(arg: &str) -> Option<String> {
