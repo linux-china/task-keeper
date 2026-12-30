@@ -98,12 +98,13 @@ fn find_all_targets<'a>(
 }
 
 /// Find task runners that have the task, or package managers that support it if there is no such runner.
+/// Wildcard tasks of go-task, such as `start:*`, are used only if no runner has a task with the exact name.
 fn find_targets(
     cli_runner: &str,
     task_name: &str,
     all_tasks: &HashMap<String, Vec<Task>>,
 ) -> Result<Vec<TaskTarget>, Report<KeeperError>> {
-    let runners: Vec<TaskTarget> = RUNNERS
+    let mut runners: Vec<TaskTarget> = RUNNERS
         .iter()
         .map(|runner| runner.name)
         .filter(|runner| cli_runner.is_empty() || *runner == cli_runner)
@@ -114,6 +115,14 @@ fn find_targets(
         })
         .map(TaskTarget::Runner)
         .collect();
+    if runners.is_empty() && (cli_runner.is_empty() || cli_runner == "task") {
+        let wildcard_found = all_tasks.get("task").is_some_and(|tasks| {
+            tasks.iter().any(|task| runners::taskfileyml::matches_wildcard(&task.name, task_name))
+        });
+        if wildcard_found {
+            runners.push(TaskTarget::Runner("task"));
+        }
+    }
     if !runners.is_empty() {
         return Ok(runners);
     }
@@ -291,6 +300,25 @@ mod tests {
         assert_eq!(target_names("make", &["hello", "build"], &all_tasks), not_found("build"));
         // `skills` is supported by Maven and Gradle only, and tests run in a Cargo project
         assert_eq!(target_names("", &["hello", "skills"], &all_tasks), not_found("skills"));
+    }
+
+    #[test]
+    fn test_find_all_targets_with_wildcard_tasks() {
+        let all_tasks = HashMap::from([
+            ("task".to_owned(), vec![task!("start:*", "task"), task!("start:web", "task"), task!("b*", "task")]),
+            ("npm".to_owned(), vec![task!("start:api", "npm"), task!("lint:*", "npm")]),
+        ]);
+        let not_found = |names: &str| Err(KeeperError::TaskNotFound(names.to_owned()).to_string());
+        assert_eq!(target_names("", &["start:db", "start:web"], &all_tasks).unwrap(), ["task:start:db", "task:start:web"]);
+        assert_eq!(target_names("", &["start:*"], &all_tasks).unwrap(), ["task:start:*"]);
+        // the exact name takes precedence, even if it's from another runner
+        assert_eq!(target_names("", &["start:api"], &all_tasks).unwrap(), ["npm:start:api"]);
+        assert_eq!(target_names("task", &["start:api"], &all_tasks).unwrap(), ["task:start:api"]);
+        // package managers are used only if no runner has the task
+        assert_eq!(target_names("", &["build"], &all_tasks).unwrap(), ["task:build"]);
+        // only go-task supports wildcards
+        assert_eq!(target_names("npm", &["start:db"], &all_tasks), not_found("start:db"));
+        assert_eq!(target_names("", &["lint:js", "start"], &all_tasks), not_found("lint:js"));
     }
 
     #[test]

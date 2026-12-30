@@ -6,10 +6,26 @@ use crate::task;
 use regex::Regex;
 use which::which;
 
+/// File names supported by go-task, in its order of precedence
+const TASK_FILES: [&str; 8] = [
+    "Taskfile.yml",
+    "taskfile.yml",
+    "Taskfile.yaml",
+    "taskfile.yaml",
+    "Taskfile.dist.yml",
+    "taskfile.dist.yml",
+    "Taskfile.dist.yaml",
+    "taskfile.dist.yaml",
+];
+
+/// Find the task file in the current directory, which is the one used by go-task.
+pub fn find_task_file() -> Option<&'static str> {
+    let dir = std::env::current_dir().ok()?;
+    TASK_FILES.into_iter().find(|name| dir.join(name).exists())
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("Taskfile.yml").exists() || dir.join("Taskfile.yaml").exists())
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
@@ -58,6 +74,17 @@ fn parse_tasks(task_list_text: &str) -> Vec<Task> {
         }
     }
     tasks
+}
+
+/// Check whether go-task executes the wildcard task for the name, e.g. `start:*` for `start:web`.
+/// Each `*` matches any text, even an empty one, and the values are available as `{{.MATCH}}`.
+pub fn matches_wildcard(wildcard_task: &str, task_name: &str) -> bool {
+    // go-task takes `start:a=b` as a variable, and `--force` as an option, and executes the default task
+    if !wildcard_task.contains('*') || task_name.contains('=') || task_name.starts_with('-') {
+        return false;
+    }
+    let pattern = regex::escape(wildcard_task).replace(r"\*", ".*");
+    Regex::new(&format!("^{pattern}$")).is_ok_and(|re| re.is_match(task_name))
 }
 
 pub fn run_task(
@@ -199,6 +226,39 @@ task: Available tasks for this project:
             ])
         );
         assert!(parse("task: No tasks available\n").is_empty());
+    }
+
+    #[test]
+    fn test_matches_wildcard() {
+        // the same results as go-task 3.55.0
+        for (wildcard_task, task_name) in [
+            ("start:*", "start:web"),
+            ("start:*", "start:web:dev"),
+            ("start:*", "start:"),
+            ("start:*", "start:a b"),
+            ("start:*:*", "start:web:dev"),
+            ("*:start", "web:start"),
+            ("a.b+(c):*", "a.b+(c):x"),
+            ("部署:*", "部署:生产"),
+        ] {
+            assert!(matches_wildcard(wildcard_task, task_name), "{wildcard_task} {task_name}");
+        }
+        for (wildcard_task, task_name) in [
+            ("start:*", "start"),
+            ("start:*", "restart:web"),
+            ("start:*:*", "start:web"),
+            ("*:start", "web:start:dev"),
+            // other characters are not a regular expression
+            ("a.b+(c):*", "axb+(c):x"),
+            ("a.b+(c):*", "a.bbc:x"),
+            // a variable and an option of go-task
+            ("start:*", "start:a=b"),
+            ("*", "--force"),
+            // not a wildcard task
+            ("start", "start"),
+        ] {
+            assert!(!matches_wildcard(wildcard_task, task_name), "{wildcard_task} {task_name}");
+        }
     }
 
     #[test]

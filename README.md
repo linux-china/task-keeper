@@ -321,6 +321,9 @@ tasks:
 Task options and params are available as `{{.CLI_ARGS}}`, and leading `NAME=value` params are variables:
 `tk hello - NAME=Jackie --option1` runs `task hello NAME=Jackie -- --option1`.
 
+All file names of go-task are supported, such as `taskfile.yml` and `Taskfile.dist.yml`. Wildcard tasks are supported too:
+`tk start:web` runs the task `start:*`, if no task runner has a task named `start:web`.
+
 ### Amber - Amberfile
 
 ```

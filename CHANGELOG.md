@@ -39,6 +39,10 @@
 - Composer: `build`, `start`, `test` and `doc` are available only if `composer.json` has the script, as for npm. A missing
   script failed, so `tk build` didn't build the Go, CMake, Swift etc. project in the same directory. `start` of Laravel and
   CodeIgniter is not changed
+- go-task: detect all file names supported by go-task, such as `taskfile.yml` and `Taskfile.dist.yaml`, not only
+  `Taskfile.yml` and `Taskfile.yaml`
+- go-task: run wildcard tasks, such as `tk start:web` for the task `start:*`, instead of `no tasks found`. A task with the
+  exact name takes precedence, even if it's from another runner
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them

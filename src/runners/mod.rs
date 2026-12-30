@@ -190,7 +190,7 @@ pub fn get_runner_file_name(runner: &str) -> &'static str {
         "gulp" => "gulpfile.js",
         "grunt" => "Gruntfile.js",
         "invoke" => "tasks.py",
-        "task" => "Taskfile.yml",
+        "task" => taskfileyml::find_task_file().unwrap_or("Taskfile.yml"),
         "cargo-make" => "Makefile.toml",
         "just" => "Justfile",
         "make" => "Makefile",
