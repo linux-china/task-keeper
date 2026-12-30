@@ -38,6 +38,8 @@
   they are tested, such as `tk test - ./pkg`, which is required by flags for a single package, such as `-fuzz`
 - Go: `tk build` runs `go build ./...` if there are no Go files in the current directory, such as only `cmd/app/main.go`,
   instead of failing with `no Go files`
+- Go: `tk release` without GoReleaser runs `go build -ldflags "-s -w" -o bin/ ./...` in this case too, so the executables of all
+  packages are in `bin`. Please use `tk release -o dist/` for another directory
 - Go: `tk update` runs `go get -u ./...` instead of `go get -u`, which ignored dependencies of packages in subdirectories, and
   failed if there are no Go files in the current directory. If packages are given, only they are updated
 - Go: `tk start` runs `go run .` instead of `go run main.go`, which failed if the main package has other files

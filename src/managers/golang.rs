@@ -42,7 +42,8 @@ fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
     task_command_map.insert("install".to_string(), "go mod download".to_string());
     // `go build ./...` discards executables of multiple packages, so it's not used if there is a package to build
-    let build = if has_go_files(dir) { "go build" } else { "go build ./..." };
+    let has_go_files = has_go_files(dir);
+    let build = if has_go_files { "go build" } else { "go build ./..." };
     task_command_map.insert("compile".to_string(), build.to_string());
     task_command_map.insert("build".to_string(), build.to_string());
     if GORELEASER_CONFIG_FILES.iter().any(|file| dir.join(file).exists()) {
@@ -51,11 +52,14 @@ fn get_task_command_map_of(dir: &Path) -> HashMap<String, String> {
             "goreleaser release --clean".to_string(),
         );
     } else {
-        task_command_map.insert(
-            "release".to_string(),
-            // single quotes are not quotes on Windows
-            "go build -ldflags \"-s -w\"".to_string(),
-        );
+        // single quotes are not quotes on Windows
+        let release = if has_go_files {
+            "go build -ldflags \"-s -w\""
+        } else {
+            // executables of multiple packages are written only if a directory is given, which is created by Go
+            "go build -ldflags \"-s -w\" -o bin/ ./..."
+        };
+        task_command_map.insert("release".to_string(), release.to_string());
     }
     if dir.join("main.go").exists() {
         task_command_map.insert("start".to_string(), "go run .".to_string());
@@ -146,10 +150,12 @@ mod tests {
     fn test_release_and_start_depend_on_files() {
         let dir = tempfile::tempdir().unwrap();
         let commands = get_task_command_map_of(dir.path());
-        assert_eq!(commands["release"], "go build -ldflags \"-s -w\"");
+        assert_eq!(commands["release"], "go build -ldflags \"-s -w\" -o bin/ ./...");
         assert!(!commands.contains_key("start"));
         std::fs::write(dir.path().join("main.go"), "package main").unwrap();
-        assert_eq!(get_task_command_map_of(dir.path())["start"], "go run .");
+        let commands = get_task_command_map_of(dir.path());
+        assert_eq!(commands["release"], "go build -ldflags \"-s -w\"");
+        assert_eq!(commands["start"], "go run .");
         std::fs::create_dir(dir.path().join(".config")).unwrap();
         for file in GORELEASER_CONFIG_FILES {
             let config_file = dir.path().join(file);
@@ -198,6 +204,9 @@ mod tests {
             ("go build ./...", &["-ldflags", "-s -w"], true),
             ("go build ./...", &["./cmd/app"], false),
             ("go build ./...", &["-o", "bin/", "./cmd/app"], false),
+            ("go build -ldflags \"-s -w\" -o bin/ ./...", &[], true),
+            ("go build -ldflags \"-s -w\" -o bin/ ./...", &["-o", "dist/"], true),
+            ("go build -ldflags \"-s -w\" -o bin/ ./...", &["./cmd/app"], false),
             ("go get -u ./...", &[], true),
             ("go get -u ./...", &["-t"], true),
             ("go get -u ./...", &["-u=patch"], true),
