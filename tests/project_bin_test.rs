@@ -129,10 +129,18 @@ fn test_project_takes_precedence_over_language_version() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("executed: node"), "{output:?}");
 }
 
-/// Nothing can be listed in a deleted directory, but tk should not panic.
+/// There are no tasks in a deleted directory, but tk should not panic.
 #[test]
 fn test_deleted_current_dir() {
-    for args in ["", "--list", "--list --json", "--summary", "--doctor"] {
+    for (args, exit_code) in [
+        ("", 0),
+        ("--list", 0),
+        ("--list --json", 0),
+        ("--summary", 0),
+        ("--doctor", 0),
+        ("-- true", 0),
+        ("hello", 1),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let script = format!("rmdir \"$PWD\" && exec '{}' {args}", env!("CARGO_BIN_EXE_tk"));
         let output = Command::new("sh")
@@ -143,7 +151,7 @@ fn test_deleted_current_dir() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert!(output.status.success(), "{args}: {output:?}");
+        assert_eq!(output.status.code(), Some(exit_code), "{args}: {output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"), "{args}: {output:?}");
     }
 }
