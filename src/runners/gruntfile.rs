@@ -14,7 +14,7 @@ const TASK_FILES: &[&str] =
     &["Gruntfile.js", "Gruntfile.babel.js", "Gruntfile.coffee", "Gruntfile.ts", "Gruntfile.cjs"];
 
 /// Find the task file in the current directory, which is the one used by Grunt.
-pub fn find_task_file() -> Option<&'static str> {
+pub fn find_task_file() -> Option<String> {
     find_file_ignore_case(TASK_FILES)
 }
 

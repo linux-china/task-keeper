@@ -1,18 +1,17 @@
 use crate::command_utils::{run_command_line_with_args, CommandOutput};
-use crate::common::pyproject_toml_has_tool;
+use crate::common::{find_file, pyproject_toml_has_tool};
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
 use which::which;
 
+/// The file by which the project is detected
+pub fn find_project_file() -> Option<&'static str> {
+    find_file(&["uv.lock", "uv.toml"]).or_else(|| pyproject_toml_has_tool("uv").then_some("pyproject.toml"))
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            dir.join("uv.lock").exists()
-                || dir.join("uv.toml").exists()
-                || pyproject_toml_has_tool("uv")
-        })
-        .unwrap_or(false)
+    find_project_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

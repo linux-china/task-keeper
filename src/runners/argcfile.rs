@@ -1,4 +1,5 @@
 use crate::command_utils::{capture_task_list, run_command, CommandOutput};
+use crate::common::find_file;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -26,10 +27,13 @@ pub struct ArgcSubCommand {
     pub describe: Option<String>,
 }
 
+/// Find the task file in the current directory, which is the one used by argc.
+pub fn find_task_file() -> Option<&'static str> {
+    find_file(&ARGC_SCRIPT_NAMES)
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| ARGC_SCRIPT_NAMES.iter().any(|name| dir.join(name).exists()))
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
@@ -38,11 +42,8 @@ pub fn is_command_available() -> bool {
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     let current_dir = std::env::current_dir().unwrap();
-    let argc_file = ARGC_SCRIPT_NAMES
-        .iter()
-        .map(|name| current_dir.join(name))
-        .find(|path| path.exists())
-        .map(|path| path.to_str().unwrap_or("").to_owned())
+    let argc_file = find_task_file()
+        .map(|name| current_dir.join(name).to_str().unwrap_or("").to_owned())
         .unwrap_or("".to_owned());
     let json_text = capture_task_list("argc", &["--argc-export", &argc_file])?;
     serde_json::from_str::<ArgcfileJson>(&json_text)

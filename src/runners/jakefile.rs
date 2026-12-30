@@ -1,19 +1,21 @@
 use crate::command_utils::{capture_task_list, redact_passwords, run_command, strip_ansi_codes, CommandOutput};
+use crate::common::find_file;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::runners::rakefile;
 use error_stack::{IntoReport, Report};
 use which::which;
 
+/// File names in the order of precedence of Jake
+const TASK_FILES: &[&str] = &["jakefile.js", "jakefile", "Jakefile.js", "Jakefile"];
+
+/// Find the task file in the current directory, which is the one used by Jake.
+pub fn find_task_file() -> Option<&'static str> {
+    find_file(TASK_FILES)
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            dir.join("Jakefile").exists()
-                || dir.join("Jakefile.js").exists()
-                || dir.join("jakefile").exists()
-                || dir.join("jakefile.js").exists()
-        })
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

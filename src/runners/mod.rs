@@ -64,7 +64,7 @@ impl Runner {
     pub fn describe_missing_tool(&self) -> Option<String> {
         self.tool
             .filter(|tool| !(tool.is_available)())
-            .map(|tool| tool.describe_missing(get_runner_file_name(self.name)))
+            .map(|tool| tool.describe_missing(&get_runner_file_name(self.name)))
     }
 }
 
@@ -186,17 +186,20 @@ pub fn run_task(
     }
 }
 
-pub fn get_runner_file_name(runner: &str) -> &'static str {
-    match runner {
+/// Path of the task file relative to the current directory, which can be opened by editors. The default name is returned
+/// if the file doesn't exist.
+pub fn get_runner_file_name(runner: &str) -> String {
+    let file = match runner {
+        // case of these names is ignored, so the file may be `JUSTFILE`
+        "gulp" => return gulpfile::find_task_file().unwrap_or("gulpfile.js".to_owned()),
+        "grunt" => return gruntfile::find_task_file().unwrap_or("Gruntfile.js".to_owned()),
+        "just" => return justfile::find_task_file().unwrap_or("justfile".to_owned()),
         "ant" => "build.xml",
         "rake" => rakefile::find_task_file().unwrap_or("Rakefile"),
-        "jake" => "jakefile.js",
-        "gulp" => gulpfile::find_task_file().unwrap_or("gulpfile.js"),
-        "grunt" => gruntfile::find_task_file().unwrap_or("Gruntfile.js"),
+        "jake" => jakefile::find_task_file().unwrap_or("jakefile.js"),
         "invoke" => "tasks.py",
         "task" => taskfileyml::find_task_file().unwrap_or("Taskfile.yml"),
         "cargo-make" => "Makefile.toml",
-        "just" => "Justfile",
         "make" => makefile::find_task_file().unwrap_or("Makefile"),
         "procfile" => "Procfile",
         "usql" => "queries.sql",
@@ -211,14 +214,15 @@ pub fn get_runner_file_name(runner: &str) -> &'static str {
         "poe" => "pyproject.toml",
         "poetry" => "pyproject.toml",
         "bun-shell" => "Taskfile.ts",
-        "argc" => "Argcfile.sh",
-        "amber" => "Amberfile",
+        "argc" => argcfile::find_task_file().unwrap_or("Argcfile.sh"),
+        "amber" => amberfile::find_task_file().unwrap_or("Amberfile"),
         "nur" => "nurfile",
         "uvs" => "pyproject.toml",
         "xtask" => "xtask/",
         "xtask-go" => "xtask/main.go",
         _ => "unknown",
-    }
+    };
+    file.to_owned()
 }
 
 pub fn get_runner_web_url(runner: &str) -> &'static str {

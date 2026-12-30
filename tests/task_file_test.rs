@@ -6,52 +6,77 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Runner, output of its command to list tasks, and its task files: the file, and the displayed name
-const RUNNERS: &[(&str, &str, &[(&str, &str)])] = &[
-    (
-        "rake",
-        "rake hello  # Say hi",
-        &[
-            ("Rakefile", "Rakefile"),
-            ("rakefile", "rakefile"),
-            ("Rakefile.rb", "Rakefile.rb"),
-            ("rakefile.rb", "rakefile.rb"),
-        ],
-    ),
+/// Runner, output of its command to list tasks, and its task files
+const RUNNERS: &[(&str, &str, &[&str])] = &[
+    ("rake", "rake hello  # Say hi", &["Rakefile", "rakefile", "Rakefile.rb", "rakefile.rb"]),
     (
         "gulp",
         "hello",
         &[
-            ("gulpfile.js", "gulpfile.js"),
-            ("Gulpfile.js", "gulpfile.js"),
-            ("gulpfile.mjs", "gulpfile.mjs"),
-            ("GulpFile.mjs", "gulpfile.mjs"),
-            ("gulpfile.cjs", "gulpfile.cjs"),
-            ("gulpfile.ts", "gulpfile.ts"),
-            ("gulpfile.babel.js", "gulpfile.babel.js"),
+            "gulpfile.js",
+            "Gulpfile.js",
+            "gulpfile.mjs",
+            "GulpFile.mjs",
+            "gulpfile.cjs",
+            "gulpfile.ts",
+            "gulpfile.babel.js",
         ],
     ),
     (
         "grunt",
         "Available tasks\n  hello  Say hi\n",
-        &[
-            ("Gruntfile.js", "Gruntfile.js"),
-            ("gruntfile.js", "Gruntfile.js"),
-            ("Gruntfile.coffee", "Gruntfile.coffee"),
-            ("GruntFile.coffee", "Gruntfile.coffee"),
-            ("Gruntfile.cjs", "Gruntfile.cjs"),
-            ("Gruntfile.ts", "Gruntfile.ts"),
-        ],
+        &["Gruntfile.js", "gruntfile.js", "Gruntfile.coffee", "GruntFile.coffee", "Gruntfile.cjs", "Gruntfile.ts"],
     ),
+    (
+        "just",
+        r#"{"recipes": {"hello": {"name": "hello", "doc": null, "private": false}}}"#,
+        &["justfile", "Justfile", "JUSTFILE", ".justfile", ".JustFile"],
+    ),
+    ("jake", "jake hello  # Say hi", &["jakefile.js", "jakefile", "Jakefile.js", "Jakefile"]),
+    (
+        "argc",
+        r#"{"subcommands": [{"name": "hello", "describe": ""}]}"#,
+        &["Argcfile.sh", "Argcfile", "argcfile.sh", "argcfile", "ARGCFILE.sh", "ARGCFILE"],
+    ),
+    // tasks are listed by tk itself
+    ("amber", "", &["Amberfile", "amberfile"]),
 ];
 
 /// Files that are not used by the runners
-const OTHER_FILES: &[&str] = &["Rakefile.txt", "gulpfile", "gulpfile.js.map", "my-gulpfile.js", "Gruntfile", "Gruntfile.md"];
+const OTHER_FILES: &[&str] = &[
+    "Rakefile.txt",
+    "gulpfile",
+    "gulpfile.js.map",
+    "my-gulpfile.js",
+    "Gruntfile",
+    "Gruntfile.md",
+    "justfile.md",
+    "my-justfile",
+];
+
+/// Package manager, files of the project, and the displayed one
+const MANAGERS: &[(&str, &[&str], &str)] = &[
+    ("cmake", &["CMakeLists.txt"], "CMakeLists.txt"),
+    ("cmake", &["CMakeLists.txt", "conanfile.txt"], "CMakeLists.txt"),
+    ("cmake", &["conanfile.txt"], "conanfile.txt"),
+    ("kotlin", &["kotlin", "module.yaml"], "module.yaml"),
+    ("kotlin", &["kotlin", "project.yaml"], "project.yaml"),
+    ("uv", &["uv.lock", "pyproject.toml"], "uv.lock"),
+    ("uv", &["uv.toml", "pyproject.toml"], "uv.toml"),
+    ("uv", &["pyproject.toml"], "pyproject.toml"),
+    ("gradle", &["build.gradle", "settings.gradle"], "build.gradle"),
+    ("gradle", &["build.gradle.kts", "settings.gradle.kts"], "build.gradle.kts"),
+    ("gradle", &["settings.gradle"], "settings.gradle"),
+    ("gradle", &["settings.gradle.kts"], "settings.gradle.kts"),
+    ("bld", &["bld", "bld.bat"], "bld"),
+    ("bld", &["bld.bat"], "bld.bat"),
+];
 
 /// Create a project with the file and commands of all runners
 fn create_project(file: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(file), "").unwrap();
+    // only Amberfile is read by tk
+    std::fs::write(dir.path().join(file), "pub fun hello() {\n}\n").unwrap();
     std::fs::create_dir(dir.path().join("fake-bin")).unwrap();
     for (command, output, _) in RUNNERS {
         let path = dir.path().join("fake-bin").join(command);
@@ -76,18 +101,23 @@ fn run_tk(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
 
 /// Runners and their files from `tk --list --json`
 fn list_runners(dir: &Path) -> Vec<(String, String)> {
+    list_files(dir, "runners")
+}
+
+/// `runners` or `managers`, and their files from `tk --list --json`
+fn list_files(dir: &Path, key: &str) -> Vec<(String, String)> {
     let (_, stdout) = run_tk(dir, &["--list", "--json"]);
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
-    json["runners"].as_array().unwrap().iter().map(|item| (text(&item["name"]), text(&item["file"]))).collect()
+    json[key].as_array().unwrap().iter().map(|item| (text(&item["name"]), text(&item["file"]))).collect()
 }
 
 #[test]
 fn test_task_files() {
     for (runner, _, files) in RUNNERS {
-        for (file, displayed) in *files {
+        for file in *files {
             let dir = create_project(file);
-            assert_eq!(list_runners(dir.path()), [(runner.to_string(), displayed.to_string())], "{file}");
+            assert_eq!(list_runners(dir.path()), [(runner.to_string(), file.to_string())]);
             let (code, stdout) = run_tk(dir.path(), &["hello"]);
             assert_eq!(code, Some(0), "{file}: {stdout}");
             assert!(stdout.contains(&format!("[tk] execute hello from {runner}")), "{file}: {stdout}");
@@ -95,8 +125,39 @@ fn test_task_files() {
             std::fs::remove_file(dir.path().join("fake-bin").join(runner)).unwrap();
             let (code, stdout) = run_tk(dir.path(), &["--doctor"]);
             assert_eq!(code, Some(1), "{file}: {stdout}");
-            assert!(stdout.contains(displayed), "{file}: {stdout}");
+            assert!(stdout.contains(&format!("not available for {file}")), "{file}: {stdout}");
         }
+    }
+}
+
+/// The file used by the runner is displayed if there are several ones, whose order is that of `RUNNERS`
+#[test]
+fn test_several_task_files() {
+    for (runner, _, files) in RUNNERS.iter().filter(|(runner, ..)| ["jake", "argc"].contains(runner)) {
+        let dir = create_project(files[0]);
+        for file in *files {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        for file in *files {
+            assert_eq!(list_runners(dir.path()), [(runner.to_string(), file.to_string())]);
+            std::fs::remove_file(dir.path().join(file)).unwrap();
+        }
+    }
+}
+
+/// Names of missing files, such as `module.yaml`, or `CMakeLists.txt, conanfile.txt`, can't be opened by editors
+#[test]
+fn test_files_of_managers() {
+    for (manager, files, displayed) in MANAGERS {
+        let dir = tempfile::tempdir().unwrap();
+        for file in *files {
+            // only pyproject.toml is read by tk
+            std::fs::write(dir.path().join(file), "[tool.uv]\n").unwrap();
+        }
+        let expected = [(manager.to_string(), displayed.to_string())];
+        assert_eq!(list_files(dir.path(), "managers"), expected, "{files:?}");
+        let (_, stdout) = run_tk(dir.path(), &["--list"]);
+        assert!(stdout.contains(&format!("  {manager}: {displayed} - http")), "{files:?}: {stdout}");
     }
 }
 

@@ -5,10 +5,14 @@ use std::collections::HashMap;
 use which::which;
 
 /// `bld` is also a usual name of the build directory.
+/// The script by which the project is detected. `bld` may also be a directory.
+pub fn find_project_file() -> Option<&'static str> {
+    let dir = std::env::current_dir().ok()?;
+    ["bld", "bld.bat"].into_iter().find(|name| dir.join(name).is_file())
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("bld").is_file() || dir.join("bld.bat").is_file())
-        .unwrap_or(false)
+    find_project_file().is_some()
 }
 
 /// `bld` in PATH can't be used instead, because the class to build the project is given by the script of the project.

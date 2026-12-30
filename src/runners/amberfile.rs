@@ -1,4 +1,5 @@
 use crate::command_utils::{CommandOutput, run_command};
+use crate::common::find_file;
 use crate::common::text::read_text;
 use crate::errors::KeeperError;
 use crate::models::Task;
@@ -7,29 +8,29 @@ use error_stack::{Report, ResultExt};
 use std::env;
 use which::which;
 
-const ARGC_SCRIPT_NAMES: [&str; 2] = ["Amberfile", "amberfile"];
+const TASK_FILES: &[&str] = &["Amberfile", "amberfile"];
+
+/// Find the task file in the current directory.
+pub fn find_task_file() -> Option<&'static str> {
+    find_file(TASK_FILES)
+}
 
 pub fn is_available() -> bool {
-    env::current_dir()
-        .map(|dir| ARGC_SCRIPT_NAMES.iter().any(|name| dir.join(name).exists()))
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
     which("amber").is_ok()
 }
 
-pub fn find_amber_file_name() -> Option<String> {
-    let current_dir = env::current_dir().unwrap();
-    ARGC_SCRIPT_NAMES
-        .iter()
-        .map(|name| current_dir.join(name))
-        .find(|path| path.exists())
-        .map(|path| path.to_str().unwrap_or("").to_owned())
+/// Absolute path of the task file, which is required to import it
+fn find_task_file_path() -> Option<String> {
+    let path = env::current_dir().ok()?.join(find_task_file()?);
+    Some(path.to_str().unwrap_or("").to_owned())
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    if let Some(amberfile) = find_amber_file_name() {
+    if let Some(amberfile) = find_task_file_path() {
         let amberfile_text =
             read_text(&amberfile).change_context(KeeperError::InvalidAmberfile)?;
         Ok(parse_tasks(&amberfile_text))
@@ -69,7 +70,7 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let amberfile = find_amber_file_name().unwrap();
+    let amberfile = find_task_file_path().unwrap();
     let mut args = vec!["eval"];
     args.extend(global_args);
     let snippet = format!("import {{{}}} from \"{}\"; {}", task, amberfile, function_call(task, task_args));

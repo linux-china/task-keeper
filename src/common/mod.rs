@@ -177,15 +177,29 @@ fn is_project_root(dir: &Path) -> bool {
         })
 }
 
+/// Find the first of the names that exists in the current directory.
+pub fn find_file(names: &[&'static str]) -> Option<&'static str> {
+    let dir = std::env::current_dir().ok()?;
+    names.iter().copied().find(|name| dir.join(name).exists())
+}
+
 /// Find the first of the names that exists in the current directory, ignoring case of ASCII letters.
 ///
-/// The given name is returned, even if the case of the file is different.
-pub fn find_file_ignore_case(names: &[&'static str]) -> Option<&'static str> {
-    let files: Vec<String> = fs::read_dir(std::env::current_dir().ok()?)
-        .ok()?
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .collect();
-    names.iter().copied().find(|name| files.iter().any(|file| file.eq_ignore_ascii_case(name)))
+/// The name of the file is returned, such as `JUSTFILE` for `justfile`, so that it can be opened.
+pub fn find_file_ignore_case(names: &[&str]) -> Option<String> {
+    find_file_ignore_case_in(&std::env::current_dir().ok()?, names)
+}
+
+/// If only the case of several files is different, the one with the given name is preferred.
+fn find_file_ignore_case_in(dir: &Path, names: &[&str]) -> Option<String> {
+    let mut files: Vec<String> =
+        fs::read_dir(dir).ok()?.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
+    // the order of `read_dir` is not defined
+    files.sort();
+    names.iter().find_map(|name| {
+        let same_case = files.iter().find(|file| file == name);
+        same_case.or_else(|| files.iter().find(|file| file.eq_ignore_ascii_case(name))).cloned()
+    })
 }
 
 /// Parse tasks of an editor one by one, so that an invalid task doesn't affect the others.
@@ -388,6 +402,37 @@ mod tests {
             ("pnpm", "", true),
         ] {
             assert_eq!(create(command, declaration, "").1.runs_hook_scripts(), runs_hooks, "{command} {declaration}");
+        }
+    }
+
+    #[test]
+    fn test_find_file_ignore_case() {
+        let names = ["justfile", ".justfile"];
+        // case of the names can't be different on other file systems
+        for (files, expected) in [
+            (&[][..], None),
+            (&["justfile.md", "my-justfile"], None),
+            (&["justfile"], Some("justfile")),
+            (&["JUSTFILE"], Some("JUSTFILE")),
+            (&[".JustFile"], Some(".JustFile")),
+            // in the order of the names
+            (&[".justfile", "Justfile"], Some("Justfile")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for file in files {
+                fs::write(dir.path().join(file), "").unwrap();
+            }
+            assert_eq!(find_file_ignore_case_in(dir.path(), &names).as_deref(), expected, "{files:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_find_file_with_the_same_case() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, expected) in [("Justfile", "Justfile"), ("JUSTFILE", "JUSTFILE"), ("justfile", "justfile")] {
+            fs::write(dir.path().join(file), "").unwrap();
+            assert_eq!(find_file_ignore_case_in(dir.path(), &["justfile"]).as_deref(), Some(expected));
         }
     }
 

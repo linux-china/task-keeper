@@ -1,18 +1,19 @@
 use crate::command_utils::{CommandOutput, run_command_line_with_args};
+use crate::common::find_file;
 use crate::common::version::is_pre_release;
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
 use which::which;
 
+/// The file by which the project is detected. A project with several modules may have `project.yaml` only.
+pub fn find_project_file() -> Option<&'static str> {
+    find_file(&["module.yaml", "project.yaml"])
+}
+
 /// `kotlin` may also be a directory of source code.
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            dir.join("kotlin").is_file()
-                && (dir.join("module.yaml").exists() || dir.join("project.yaml").exists())
-        })
-        .unwrap_or(false)
+    std::env::current_dir().map(|dir| dir.join("kotlin").is_file()).unwrap_or(false) && find_project_file().is_some()
 }
 
 /// On Unix, `kotlin` in PATH is not used instead of the wrapper, because it may be that of the Kotlin compiler,

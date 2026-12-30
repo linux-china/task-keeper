@@ -1,6 +1,7 @@
 use crate::command_utils::{
     CommandOutput, run_command, run_command_line_with_args, split_command_line,
 };
+use crate::common::find_file;
 use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
 use crate::managers::warn_ignored_wrapper;
@@ -13,15 +14,13 @@ use which::which;
 /// Gradle version installed by `self-update`
 const GRADLE_VERSION: &str = "9.9.4";
 
+/// The file by which the project is detected. A project with several modules may have the settings only.
+pub fn find_project_file() -> Option<&'static str> {
+    find_file(&["build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"])
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            dir.join("build.gradle").exists()
-                || dir.join("build.gradle.kts").exists()
-                || dir.join("settings.gradle").exists()
-                || dir.join("settings.gradle.kts").exists()
-        })
-        .unwrap_or(false)
+    find_project_file().is_some()
 }
 
 pub fn is_command_available() -> bool {
@@ -222,7 +221,7 @@ pub fn get_gradle_command() -> &'static str {
     }
 }
 
-pub fn get_gradle_build_file() -> &'static str {
+fn get_gradle_build_file() -> &'static str {
     let gradle_with_kotlin = std::env::current_dir()
         .map(|dir| dir.join("build.gradle.kts").exists())
         .unwrap_or(false);

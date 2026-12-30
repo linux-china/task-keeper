@@ -291,17 +291,19 @@ pub fn get_available_managers(runner: &str) -> Vec<String> {
     available_managers(runner).map(|manager| manager.name.to_owned()).collect()
 }
 
+/// Path of the project file relative to the current directory, which can be opened by editors. The default name is
+/// returned if the file doesn't exist.
 pub fn get_manager_file_name(runner: &str) -> &'static str {
     match runner {
         "maven" => "pom.xml",
-        "gradle" => gradle::get_gradle_build_file(),
-        "kotlin" => "module.yaml",
+        "gradle" => gradle::find_project_file().unwrap_or("build.gradle"),
+        "kotlin" => kotlin_toolchain::find_project_file().unwrap_or("module.yaml"),
         "sbt" => "build.sbt",
-        "bld" => "bld",
+        "bld" => bld::find_project_file().unwrap_or("bld"),
         "npm" => "package.json",
         "cargo" => "Cargo.toml",
         "blood" => "package.blood",
-        "cmake" => "CMakeLists.txt, conanfile.txt",
+        "cmake" => cmakeconan::find_project_file().unwrap_or("CMakeLists.txt"),
         "meson" => "meson.build",
         "composer" => "composer.json",
         "go" => "go.mod",
@@ -313,7 +315,7 @@ pub fn get_manager_file_name(runner: &str) -> &'static str {
         "rebar3" => "rebar.config",
         "mix" => "mix.exs",
         "pip" => "requirements.txt",
-        "uv" => "uv.lock",
+        "uv" => uv::find_project_file().unwrap_or("uv.lock"),
         "pipenv" => "Pipfile",
         "dart" => "pubspec.yaml",
         "zig" => "build.zig",

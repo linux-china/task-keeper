@@ -1,4 +1,5 @@
 use crate::command_utils::{quote_path, run_command_line, run_command_line_with_args, CommandOutput};
+use crate::common::find_file;
 use crate::errors::KeeperError;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -9,10 +10,13 @@ const DEBUG_DIR: &str = "cmake-build-debug";
 const RELEASE_DIR: &str = "cmake-build-release";
 const BINARY_DIR_VAR: &str = "CMAKE_BINARY_DIR";
 
+/// The file by which the project is detected
+pub fn find_project_file() -> Option<&'static str> {
+    find_file(&["CMakeLists.txt", "conanfile.txt"])
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| dir.join("conanfile.txt").exists() || dir.join("CMakeLists.txt").exists())
-        .unwrap_or(false)
+    find_project_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

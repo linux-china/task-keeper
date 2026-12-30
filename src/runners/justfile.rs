@@ -1,4 +1,5 @@
 use crate::command_utils::{capture_task_list, run_command, CommandOutput};
+use crate::common::find_file_ignore_case;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -8,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use which::which;
 
-const JUST_FILE_NAMES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
+/// File names supported by just. Their case is ignored.
+const TASK_FILES: &[&str] = &["justfile", ".justfile"];
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,10 +41,13 @@ pub struct JustAlias {
     pub attributes: Vec<serde_json::Value>,
 }
 
+/// Find the task file in the current directory. Just refuses to run if there are several ones.
+pub fn find_task_file() -> Option<String> {
+    find_file_ignore_case(TASK_FILES)
+}
+
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| JUST_FILE_NAMES.iter().any(|name| dir.join(name).exists()))
-        .unwrap_or(false)
+    find_task_file().is_some()
 }
 
 pub fn is_command_available() -> bool {

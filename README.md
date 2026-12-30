@@ -66,7 +66,7 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
 * jake(jakefile.js): https://jakejs.com , task arguments supported: `tk greet - Bob Hi` or `tk 'greet[Bob,Hi]'`
 * deno(deno.json, deno.jsonc): https://deno.land/manual/tools/task_runner
 * composer(composer.json): https://getcomposer.org/doc/articles/scripts.md
-* just(justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
+* just(justfile, .justfile): https://github.com/casey/just , modules and aliases supported: `tk a::b::hello`. Private recipes are not listed
 * rake(Rakefile, Rakefile.rb): https://ruby.github.io/rake/ , task arguments supported: `tk 'greet[Bob,Hi]'`
 * invoke(tasks.py): https://www.pyinvoke.org/
 * task(Taskfile.yml): https://github.com/go-task/task  https://www.sobyte.net/post/2022-04/taskfile/

@@ -85,6 +85,11 @@
 - rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
   `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
   detected, because Grunt doesn't support it
+- just: ignore case of the file name, such as `JUSTFILE` and `.Justfile`, as just does, instead of `no tasks found`
+- `tk --list`, `tk --list --json` and `tk --doctor` display the name of the real file, so that editors and scripts can open it.
+  It was always `Justfile` for `justfile`, `jakefile.js` for `Jakefile`, `gulpfile.js` for `Gulpfile.js`, `module.yaml` for
+  `project.yaml` of Kotlin, `uv.lock` for `pyproject.toml`, `build.gradle` for `settings.gradle`, and
+  `CMakeLists.txt, conanfile.txt` for CMake. So were those of argc, Amber, Grunt and bld
 - make: detect `GNUmakefile` and `makefile`, and list tasks of the file used by make if there are several ones, instead of
   those of `Makefile`, which failed with `No rule to make target`
 - jake: run tasks with parameters, such as `tk greet - Bob` or `tk 'greet[Bob]'` for `jake greet[Bob]`, instead of
