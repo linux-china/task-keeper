@@ -17,8 +17,8 @@ pub fn is_command_available() -> bool {
 pub fn get_task_command_map() -> HashMap<String, String> {
     let mut task_command_map = HashMap::new();
     task_command_map.insert("install".to_string(), "blood pkg fetch".to_string());
-    task_command_map.insert("compile".to_string(), "blood build".to_string());
-    task_command_map.insert("build".to_string(), "blood build".to_string());
+    task_command_map.insert("compile".to_string(), "blood build --dev".to_string());
+    task_command_map.insert("build".to_string(), "blood build --dev".to_string());
     task_command_map.insert("release".to_string(), "blood build --release".to_string());
     task_command_map.insert("test".to_string(), "blood test".to_string());
     task_command_map.insert("deps".to_string(), "blood map --deps".to_string());
