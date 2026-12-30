@@ -134,6 +134,10 @@
   of CMake. `tk sync` uses the same directory as other tasks, instead of `builddir` always, and spaces in its name are supported
 - **Breaking**: Meson: `tk build` runs `meson compile` instead of `meson dist`, which creates a source package for release, and
   fails without Git or Mercurial. Please run `meson dist -C builddir` if you need it
+- invoke: support tasks in namespaces, such as `tk docs.gen`, and aliases. The name of a namespace executes its default task,
+  such as `tk docs`. Aliases aren't listed, but can be executed
+- invoke: list tasks by the names that can be executed, if they are added by another name, such as
+  `ns.add_task(build_docs, "build")`
 
 ## 0.35.7 - 2026-11-16
 
