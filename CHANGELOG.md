@@ -59,6 +59,8 @@
   exact name takes precedence, even if it's from another runner
 - go-task: don't take `task` of Taskwarrior as go-task, which failed to list tasks, so `tk clean` was refused for other
   projects in the same directory. go-task is reported as not available now, or used if it's after Taskwarrior in PATH
+- go-task: list tasks if the environment variable `CI` or `FORCE_COLOR` is set. go-task prints colors in this case, so no tasks
+  were found, and `tk clean` ran the command of the package manager, such as `cargo clean`, instead of the task `clean`
 - rake, gulp and Grunt: detect more file names supported by them, such as `Rakefile.rb`, `gulpfile.mjs`, `gulpfile.ts`,
   `gulpfile.babel.js` and `Gruntfile.coffee`, instead of `no tasks found`. `Gruntfile` without an extension is no longer
   detected, because Grunt doesn't support it

@@ -1,5 +1,5 @@
 use error_stack::Report;
-use crate::command_utils::{capture_command_output, ensure_tasks_listed, run_command, CommandOutput};
+use crate::command_utils::{capture_command_output, ensure_tasks_listed, run_command, strip_ansi_codes, CommandOutput};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -50,12 +50,14 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
 /// Task names can contain colons (namespaces of `includes`), so a name ends at the first colon
 /// followed by whitespace or the end of the line. `--json` is not used, because older versions
 /// (e.g. 3.24 - 3.40) execute the `status` commands of all tasks, or don't output the aliases.
+///
+/// Lines are colored if the environment variable `CI` or `FORCE_COLOR` is set, even if the output is not a terminal.
 fn parse_tasks(task_list_text: &str) -> Vec<Task> {
     let task_re = Regex::new(r"^\* (.+?):(?:\s+(.*))?$").unwrap();
     // aliases are always the last column, and the description can contain `(aliases:` too
     let aliases_re = Regex::new(r"^(.*)\(aliases: (.+)\)$").unwrap();
     let mut tasks: Vec<Task> = vec![];
-    for line in task_list_text.lines() {
+    for line in strip_ansi_codes(task_list_text).lines() {
         let Some(captures) = task_re.captures(line.trim_end()) else {
             continue;
         };
@@ -236,6 +238,28 @@ task: Available tasks for this project:
                 ("start:*", "wildcard"),
             ])
         );
+    }
+
+    /// go-task prints colors if the environment variable `CI` or `FORCE_COLOR` is set
+    #[test]
+    fn test_parse_colors() {
+        // output of go-task 3.55.0
+        let text = "\x1b[0mtask: Available tasks for this project:\n\
+\x1b[0m\x1b[33m* \x1b[0m\x1b[32mclean\x1b[0m\x1b[0m:            Clean: all\x1b[0m\x1b[36m      (aliases: c, x:y)\x1b[0m\n\
+\x1b[33m* \x1b[0m\x1b[32mhello\x1b[0m\x1b[0m:            \x1b[0m\n\
+\x1b[33m* \x1b[0m\x1b[32mdocs:build\x1b[0m\x1b[0m:       \x1b[0m\x1b[36m      (aliases: d)\x1b[0m\n";
+        assert_eq!(
+            parse(text),
+            pairs(&[
+                ("clean", "Clean: all"),
+                ("c", "Alias for clean"),
+                ("x:y", "Alias for clean"),
+                ("hello", ""),
+                ("docs:build", ""),
+                ("d", "Alias for docs:build"),
+            ])
+        );
+        assert!(parse("\x1b[33mtask: No tasks available\n\x1b[0m").is_empty());
     }
 
     #[test]

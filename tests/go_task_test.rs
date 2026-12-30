@@ -54,16 +54,20 @@ fn create_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     project
 }
 
-fn run_tk(project: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tk"))
+fn tk_command(project: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
+    command
         .args(args)
         .current_dir(project)
         .env("HOME", project)
         .env("PATH", format!("{}:/usr/bin:/bin", project.join("bin").display()))
         .env_remove("TK_TASK_ID")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
+}
+
+fn run_tk(project: &Path, args: &[&str]) -> Output {
+    tk_command(project, args).output().unwrap()
 }
 
 /// Outputs of the executed tasks, without the lines printed by tk
@@ -127,6 +131,37 @@ fn test_exact_name_takes_precedence() {
     install(&project.path().join("bin/npm"), "#!/bin/sh\necho npm\n");
     assert_eq!(task_outputs(&run_tk(project.path(), &["start:web"])), ["npm"]);
     assert_eq!(task_outputs(&run_tk(project.path(), &["-r", "task", "start:web"])), ["task[start:web]"]);
+}
+
+/// go-task prints colors if the environment variable `CI` or `FORCE_COLOR` is set, even if the output is not a terminal.
+/// Tasks were not found in this case, so `tk clean` ran `cargo clean`.
+#[test]
+fn test_colored_task_list() {
+    let project = create_project(&[("Taskfile.yml", ""), ("Cargo.toml", "")]);
+    // colors of go-task 3.55.0
+    let go_task = "#!/bin/sh
+if [ \"$1\" != --list-all ]; then echo \"task $*\"; exit; fi
+if [ -n \"$CI$FORCE_COLOR\" ]; then
+cat <<'END'
+\x1b[0mtask: Available tasks for this project:
+\x1b[0m\x1b[33m* \x1b[0m\x1b[32mclean\x1b[0m\x1b[0m:      Clean: all\x1b[0m\x1b[36m      (aliases: c)\x1b[0m
+END
+else
+echo '* clean:      Clean: all      (aliases: c)'
+fi
+";
+    install(&project.path().join("bin/go-task"), go_task);
+    install(&project.path().join("bin/cargo"), "#!/bin/sh\necho \"cargo $*\"\n");
+    let run = |env: Option<(&str, &str)>, args: &[&str]| {
+        tk_command(project.path(), args).env_remove("CI").env_remove("FORCE_COLOR").envs(env).output().unwrap()
+    };
+    let list = run(None, &["--list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("Clean: all"), "{list:?}");
+    for env in [None, Some(("CI", "true")), Some(("FORCE_COLOR", "1"))] {
+        assert_eq!(task_outputs(&run(env, &["clean"])), ["task clean"], "{env:?}");
+        assert_eq!(task_outputs(&run(env, &["c"])), ["task c"], "{env:?}");
+        assert_eq!(run(env, &["--list"]).stdout, list.stdout, "{env:?}");
+    }
 }
 
 /// go-task is not installed, so its tasks are not available, but it's not a failure of `Taskfile.yml`.
