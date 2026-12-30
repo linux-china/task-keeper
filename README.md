@@ -292,6 +292,8 @@ and add [swift-docc-plugin](https://github.com/swiftlang/swift-docc-plugin) to `
 
 Available if `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel`, `WORKSPACE`, `BUILD.bazel` or `BUILD` detected.
 
+All targets `//...` are used by default. If targets are given, only they are used, such as `tk test - //foo:bar`.
+
 ### Python
 
 Available with the following tools:

@@ -294,6 +294,26 @@ fn test_bazel() {
     }
 }
 
+/// `bazel test //... //foo:bar` tests everything, and `bazel build -c opt` builds nothing.
+#[test]
+fn test_bazel_targets() {
+    let dir = create_project(&["MODULE.bazel"], &["bazel"]);
+    for (args, command) in [
+        (&["test"][..], "test //..."),
+        (&["test", "-", "//foo:bar"], "test //foo:bar"),
+        (&["test", "--test_output=all", "//foo:bar"], "test --test_output=all //foo:bar"),
+        (&["build", "--", "//foo:bar"], "build //foo:bar"),
+        (&["build", "-c", "opt"], "build //... -c opt"),
+        (&["build", "-c", "opt", "--", "//foo:bar"], "build -c opt //foo:bar"),
+        (&["build", "--", "--", "-//foo:bar"], "build //... -- -//foo:bar"),
+        (&["install", "-", ":bar"], "fetch :bar"),
+        (&["deps"], "query --notool_deps --noimplicit_deps deps(//...)"),
+        (&["deps", "--output=graph"], "query --notool_deps --noimplicit_deps deps(//...) --output=graph"),
+    ] {
+        assert_executed(dir.path(), args, &format!("bazel executed: {command}"));
+    }
+}
+
 /// `blood pkg fetch` fails without `package.lock`, which is in the root of the workspace for its members.
 #[test]
 fn test_blood_install() {

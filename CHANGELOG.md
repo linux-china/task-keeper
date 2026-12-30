@@ -127,6 +127,9 @@
 - poe: private tasks, such as `_build`, are no longer listed, as in `poe --help`. poe refuses to execute them directly, so `tk`
   reports `no tasks found`
 - Bazel: detect `MODULE.bazel`, `REPO.bazel`, `WORKSPACE.bazel` and `BUILD.bazel` too, not only `WORKSPACE` and `BUILD`
+- Bazel: if targets are given, only they are used, such as `tk test - //foo:bar`, instead of `bazel test //... //foo:bar`, which
+  tested everything. So do `build` and `install`
+- Bazel: `tk deps` works on Windows, where single quotes of `'deps(//...)'` were passed to Bazel
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
