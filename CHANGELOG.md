@@ -4,6 +4,7 @@
 
 ## 0.35.8
 
+- Add [Blood language](https://blood-lang.org/) support
 - Update to maven wrapper 3.4.0
 - Fix secrets leaked in logs: values of environment variables are no longer printed when a command fails to start, such as
   `task.sh` without execute permission, or by `--verbose`
