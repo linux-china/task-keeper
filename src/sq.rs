@@ -249,7 +249,10 @@ fn edit_snippet(matches: &ArgMatches) -> anyhow::Result<()> {
     let line_number = if matches.get_flag("end") {
         count_lines(&snippet_file_path).unwrap()
     } else if let Some(name) = matches.get_one::<String>("name") {
-        get_recipe_line_number(name)
+        let justfile = std::fs::read(&snippet_file_path)
+            .with_context(|| format!("failed to read {}", snippets_file))?;
+        find_recipe_line_number(&String::from_utf8_lossy(&justfile), name)
+            .with_context(|| format!("snippet `{}` is not found in {}", name, snippets_file))?
     } else {
         0
     };
@@ -328,20 +331,25 @@ fn run_command(command_name: &str, args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn get_recipe_line_number(name: &str) -> usize {
-    let snippet_file = get_snippets_file();
-    let file = std::fs::File::open(snippet_file).unwrap();
-    let reader = BufReader::new(file);
-    let mut line_number = 0;
-    for line in reader.lines() {
-        line_number += 1;
-        if let Ok(line) = line {
-            if line.starts_with(name) {
-                return line_number;
-            }
-        }
-    }
-    line_number + 1
+/// Line number of the recipe or alias in the justfile, and the first line is 1.
+/// The text is searched instead of being parsed by just, because `sq edit` is also used to fix syntax errors.
+fn find_recipe_line_number(justfile: &str, name: &str) -> Option<usize> {
+    const NAME: &str = "([a-zA-Z_][a-zA-Z0-9_-]*)";
+    // `:` in default values is not the end of parameters, such as `foo sep=":":`, and they may have several lines
+    const PARAMETERS: &str = r##"(?:[^:'"`#\n]|\\\r?\n|'[^']*'|"(?:[^"\\]|\\(?s:.))*"|`[^`]*`)*"##;
+    // `foo := 1` is a variable, and `set shell := ["sh"]` is not a recipe of `set`
+    let definition = regex::Regex::new(&format!(
+        r"(?m)^(?:alias[ \t]+{NAME}[ \t]*:=|(?:@[ \t]*)?{NAME}(?:[ \t]{PARAMETERS})?:(?:[^=]|$))"
+    ))
+    .unwrap();
+    // just accepts BOM
+    let text = justfile.trim_start_matches('\u{feff}');
+    let start = definition
+        .captures_iter(text)
+        .filter_map(|captures| captures.get(1).or(captures.get(2)))
+        .find(|defined_name| defined_name.as_str() == name)?
+        .start();
+    Some(bytecount::count(&text.as_bytes()[..start], b'\n') + 1)
 }
 
 pub fn count_lines<P: AsRef<Path>>(file_path: P) -> Result<usize, std::io::Error> {
@@ -585,8 +593,84 @@ mod tests {
     }
 
     #[test]
-    fn test_get_recipe_line_number() {
-        let line_number = get_recipe_line_number("public-ip");
-        println!("line_number: {}", line_number);
+    fn test_find_recipe_line_number() {
+        // accepted by just 1.59.0
+        let justfile = r#"foo := "1"
+set shell := ["sh", "-c"]
+export region := "x"
+
+foo-bar:
+  foo: echo
+
+# foo: doc
+foo:
+  echo foo
+
+@quiet:
+  echo quiet
+
+alias q := quiet
+alias  z:=foo
+
+sep a=":" b=':=' +c="x\":":
+  echo {{a}} {{b}} {{c}}
+
+env a=env_var_or_default('A', ':') $b=(a / 'x'):
+  echo {{a}} {{b}}
+
+@ spaced x :
+  echo {{x}}
+
+export:
+  echo export
+
+set x:
+  echo {{x}}
+
+alias:
+  echo alias
+
+multi a='
+:' : foo \
+  quiet
+  echo {{a}}
+
+last a \
+  b:
+  echo {{a}} {{b}}
+"#;
+        let line_of = |definition: &str| {
+            let index = justfile.lines().position(|line| line == definition);
+            Some(index.unwrap_or_else(|| panic!("{}", definition)) + 1)
+        };
+        for (name, definition) in [
+            ("foo", "foo:"),
+            ("foo-bar", "foo-bar:"),
+            ("quiet", "@quiet:"),
+            ("q", "alias q := quiet"),
+            ("z", "alias  z:=foo"),
+            ("sep", r#"sep a=":" b=':=' +c="x\":":"#),
+            ("env", "env a=env_var_or_default('A', ':') $b=(a / 'x'):"),
+            ("spaced", "@ spaced x :"),
+            ("export", "export:"),
+            ("set", "set x:"),
+            ("alias", "alias:"),
+            ("multi", "multi a='"),
+            ("last", "last a \\"),
+        ] {
+            let expected = line_of(definition);
+            assert_eq!(find_recipe_line_number(justfile, name), expected, "{}", name);
+            let windows = format!("\u{feff}{}", justfile.replace('\n', "\r\n"));
+            assert_eq!(find_recipe_line_number(&windows, name), expected, "{} with CRLF", name);
+        }
+        // variables, settings, commands, a part of the name, and those that don't exist
+        for name in ["region", "shell", "echo", "fo", "foo-", "bar", "nope", "", "@quiet", "foo:"] {
+            assert_eq!(find_recipe_line_number(justfile, name), None, "{}", name);
+        }
+        assert_eq!(find_recipe_line_number("foo:", "foo"), Some(1));
+        assert_eq!(find_recipe_line_number("import 'a:b'\nmod foo # a: b\n", "import"), None);
+        assert_eq!(find_recipe_line_number("import 'a:b'\nmod foo # a: b\n", "mod"), None);
+        // syntax errors in other recipes
+        assert_eq!(find_recipe_line_number("a x=':\n  echo\n\nfoo:\n  echo\n", "foo"), Some(4));
     }
 }

@@ -27,6 +27,9 @@
   and tasks.json of VS Code and Zed failed to be parsed. The first task of Procfile, `queries.sql`, Makefile, `Taskfile.ts`,
   Amberfile and README.md was missing, so `tk build` might run `cargo build` instead. Versions in `.java-version`,
   `.node-version` and `.python-version` were not found
+- sq: fix `sq edit <name>` navigating to the wrong line. `sq edit foo` went to `foo-bar:` or the variable `foo := "1"` above it,
+  and recipes such as `@foo:` and aliases were not found. If the snippet doesn't exist, it's an error now, and the editor is
+  not opened
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too
 - VS Code tasks: support `npm` tasks, such as `{"type": "npm", "script": "build"}`
