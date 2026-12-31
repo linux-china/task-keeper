@@ -409,6 +409,17 @@ SELECT * FROM users WHERE id = 1;
 The database can also be given by the environment variable `DSN_URL`, or `DSN_URL` in `.env`, which overrides the one in
 `queries.sql`. Its password is printed as `***` by `--verbose`.
 
+Values of named parameters, such as `:name`, are asked for in the terminal:
+
+```sql
+-- QUERY find_users
+SELECT * FROM users WHERE name = :name LIMIT :size;
+```
+
+They are passed as strings, such as `'Alice'`, which are converted by the database. If it doesn't convert them, please use
+`CAST`, such as `length(name) > CAST(:min AS INTEGER)` for SQLite. Integers after `LIMIT`, `OFFSET`, `FETCH FIRST`,
+`FETCH NEXT` and `TOP` are not quoted, because `LIMIT '10'` is a syntax error in MySQL.
+
 SQL Types support now:
 
 - QUERY: query data

@@ -103,6 +103,16 @@ impl SqlSyntax {
         }
     }
 
+    /// 将参数值转换为字面量：行数是整数，其他一律是字符串，类型由数据库转换。
+    /// MySQL 的 `LIMIT` 只接受整数，`LIMIT '10'` 是语法错误，也不能使用 `CAST`
+    fn to_literal(self, value: &str, is_row_count: bool) -> String {
+        if is_row_count && !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+            value.to_string()
+        } else {
+            self.quote_literal(value)
+        }
+    }
+
     /// 将参数值转换为字符串字面量。支持反斜杠转义的数据库还要转义反斜杠，
     /// 否则 `\'` 中的反斜杠会抵消单引号的转义，使值跳出字符串
     fn quote_literal(self, value: &str) -> String {
@@ -119,16 +129,51 @@ fn is_identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// 从左到右扫描一次，返回 SQL 中每个 `:xx` 形式的参数的位置（含冒号）。
+/// SQL 中 `:xx` 形式的参数
+#[derive(Debug)]
+struct SqlParameter {
+    /// 在 SQL 中的位置，含冒号
+    range: Range<usize>,
+    /// 是否为 `LIMIT :xx` 等语法中的行数
+    is_row_count: bool,
+}
+
+/// 后面是行数的关键字，例如 `LIMIT 10 OFFSET 20`、`FETCH FIRST 10 ROWS ONLY`、`SELECT TOP 10 *`
+const ROW_COUNT_KEYWORDS: [&str; 5] = ["LIMIT", "OFFSET", "FIRST", "NEXT", "TOP"];
+
+/// 根据前面的三个词法单元，判断下一个是不是行数，包括 `LIMIT 20, 10` 中的第二个
+fn is_row_count_expected(previous: [&[u8]; 3]) -> bool {
+    match previous {
+        [limit, [b':' | b'0'..=b'9', ..], b","] => limit.eq_ignore_ascii_case(b"LIMIT"),
+        [.., last] => ROW_COUNT_KEYWORDS
+            .iter()
+            .any(|keyword| last.eq_ignore_ascii_case(keyword.as_bytes())),
+    }
+}
+
+/// 从左到右扫描一次，返回 SQL 中每个 `:xx` 形式的参数。
 /// 跳过字符串、带引号的标识符、注释、`::` 类型转换和 `\:` 转义。
 /// 分隔符都是 ASCII 字符，按字节扫描不会切断 UTF-8 字符
-fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<Range<usize>> {
+fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<SqlParameter> {
     let bytes = sql.as_bytes();
-    let mut ranges = vec![];
+    let mut params = vec![];
+    // 当前位置之前的词法单元，不含空白和注释
+    let mut previous: [&[u8]; 3] = [b""; 3];
     let mut pos = 0;
     while pos < bytes.len() {
         let next = bytes.get(pos + 1).copied();
-        pos = match bytes[pos] {
+        let blank_end = match bytes[pos] {
+            b'-' if next == Some(b'-') => Some(skip_past(sql, pos + 2, "\n")),
+            b'#' if syntax.hash_comments => Some(skip_past(sql, pos + 1, "\n")),
+            b'/' if next == Some(b'*') => Some(skip_past(sql, pos + 2, "*/")),
+            b if b.is_ascii_whitespace() => Some(pos + 1),
+            _ => None,
+        };
+        if let Some(end) = blank_end {
+            pos = end;
+            continue;
+        }
+        let end = match bytes[pos] {
             quote @ (b'\'' | b'"' | b'`') => {
                 let backslash_escapes = match quote {
                     b'\'' => syntax.backslash_escapes || is_escape_string(bytes, pos),
@@ -138,20 +183,23 @@ fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<Range<usize>> {
                 skip_quoted(bytes, pos, backslash_escapes)
             }
             b'$' => skip_dollar_quoted(sql, pos),
-            b'-' if next == Some(b'-') => skip_past(sql, pos + 2, "\n"),
-            b'#' if syntax.hash_comments => skip_past(sql, pos + 1, "\n"),
-            b'/' if next == Some(b'*') => skip_past(sql, pos + 2, "*/"),
             b':' if next == Some(b':') => pos + 2,
             b'\\' if next == Some(b':') => pos + 2,
             b':' if next.is_some_and(|b| is_identifier_byte(b) && !b.is_ascii_digit()) => {
                 let end = skip_identifier(bytes, pos + 1);
-                ranges.push(pos..end);
+                params.push(SqlParameter {
+                    range: pos..end,
+                    is_row_count: is_row_count_expected(previous),
+                });
                 end
             }
+            b if is_identifier_byte(b) => skip_identifier(bytes, pos),
             _ => pos + 1,
         };
+        previous = [previous[1], previous[2], &bytes[pos..end]];
+        pos = end;
     }
-    ranges
+    params
 }
 
 /// 返回 `start` 之后首个 `delimiter` 的结束位置，找不到则返回 SQL 末尾
@@ -207,7 +255,7 @@ fn skip_dollar_quoted(sql: &str, start: usize) -> usize {
     skip_past(sql, tag_end + 1, &sql[start..=tag_end])
 }
 
-/// 将 SQL 中的参数替换为字符串字面量，同名参数只获取一次值。
+/// 将 SQL 中的参数替换为字面量，同名参数只获取一次值。
 /// `input_provider` 接收参数名，返回对应的值，失败时中止替换
 fn replace_sql_parameters_with_provider<F, E>(
     sql: &str,
@@ -217,17 +265,17 @@ fn replace_sql_parameters_with_provider<F, E>(
 where
     F: FnMut(&str) -> Result<String, E>,
 {
-    let mut literals: HashMap<&str, String> = HashMap::new();
+    let mut values: HashMap<&str, String> = HashMap::new();
     let mut result = String::with_capacity(sql.len());
     let mut copied = 0;
-    for range in find_sql_parameters(sql, syntax) {
+    for parameter in find_sql_parameters(sql, syntax) {
+        let range = parameter.range;
         let param = &sql[range.start + 1..range.end];
-        if !literals.contains_key(param) {
-            let value = input_provider(param)?;
-            literals.insert(param, syntax.quote_literal(&value));
+        if !values.contains_key(param) {
+            values.insert(param, input_provider(param)?);
         }
         result.push_str(&sql[copied..range.start]);
-        result.push_str(&literals[param]);
+        result.push_str(&syntax.to_literal(&values[param], parameter.is_row_count));
         copied = range.end;
     }
     result.push_str(&sql[copied..]);
@@ -397,7 +445,7 @@ SELECT version();
     fn param_names(sql: &str, syntax: SqlSyntax) -> Vec<&str> {
         find_sql_parameters(sql, syntax)
             .into_iter()
-            .map(|range| &sql[range.start + 1..range.end])
+            .map(|param| &sql[param.range.start + 1..param.range.end])
             .collect()
     }
 
@@ -558,6 +606,56 @@ SELECT version();
                 let sql = format!("{} AND x = :x", sql);
                 assert_eq!(param_names(&sql, syntax), vec!["x"], "{}", sql);
             }
+        }
+    }
+
+    #[test]
+    fn test_replace_sql_parameters_of_row_count() {
+        let values = [("n", "10"), ("m", "20")];
+        for (sql, expected) in [
+            // 行数的各种写法，不区分大小写
+            ("LIMIT :n", "LIMIT 10"),
+            ("limit :n offset :m;", "limit 10 offset 20;"),
+            ("LIMIT :m, :n", "LIMIT 20, 10"),
+            ("LIMIT 5,:n", "LIMIT 5,10"),
+            (
+                "OFFSET :m ROWS FETCH NEXT :n ROWS ONLY",
+                "OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY",
+            ),
+            ("FETCH FIRST :n ROWS ONLY", "FETCH FIRST 10 ROWS ONLY"),
+            ("SELECT TOP :n * FROM t", "SELECT TOP 10 * FROM t"),
+            // 中间可以有换行和注释
+            (
+                "LIMIT -- it's :x\n  /* , */ :n",
+                "LIMIT -- it's :x\n  /* , */ 10",
+            ),
+            // 同名参数在其他位置仍是字符串
+            ("WHERE a = :n LIMIT :n", "WHERE a = '10' LIMIT 10"),
+            // 不是行数：名称包含关键字、字符串和其他列表中的参数
+            ("WHERE rate_limit = :n", "WHERE rate_limit = '10'"),
+            ("WHERE x.limit > :n", "WHERE x.limit > '10'"),
+            ("SELECT 'limit' :n", "SELECT 'limit' '10'"),
+            ("f(limit, 1, :n)", "f(limit, 1, '10')"),
+            ("SELECT limit x, :n", "SELECT limit x, '10'"),
+            ("(SELECT 1 LIMIT 1), :n", "(SELECT 1 LIMIT 1), '10'"),
+        ] {
+            assert_eq!(replace_by_syntax(sql, MYSQL, &values), expected);
+        }
+        // 只有数字才能直接写入 SQL，其他值仍是字符串，由数据库报错
+        for (value, literal) in [
+            ("0", "0"),
+            ("", "''"),
+            ("-1", "'-1'"),
+            ("1.5", "'1.5'"),
+            ("1 OR 1=1", "'1 OR 1=1'"),
+            ("1; DROP TABLE t", "'1; DROP TABLE t'"),
+            ("１０", "'１０'"),
+            (r"\'", r"'\\'''"),
+        ] {
+            assert_eq!(
+                replace_by_syntax("LIMIT :n", MYSQL, &[("n", value)]),
+                format!("LIMIT {}", literal)
+            );
         }
     }
 

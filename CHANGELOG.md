@@ -14,6 +14,8 @@
 - usql: ask for `DSN_URL` if it's not set, instead of `no tasks found`. Empty `DSN_URL` is the same as unset
 - Fix SQL injection of usql: `\` in values of parameters is escaped for databases with backslash escapes, such as MySQL,
   ClickHouse and Snowflake. `\' OR 1=1 -- ` ended the string before, and `C:\new` was saved with a line break
+- usql: support parameters for the number of rows, such as `LIMIT :size OFFSET :start`, with MySQL and MariaDB. `LIMIT '10'`
+  was a syntax error. They are replaced by integers now, and other parameters are still strings
 - Gradle and Maven: use `gradle` or `mvn` in PATH if `gradlew` or `mvnw` is not executable, with a warning to run
   `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8
