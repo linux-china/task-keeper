@@ -252,7 +252,7 @@ pub fn list_all_runner_tasks(
         }
     });
     // its runners, such as poe, are not available if it's invalid, and the warning is already displayed
-    if cli_runner.is_empty() && parse_pyproject_toml().is_err() {
+    if cli_runner.is_empty() && parse_pyproject_toml::<toml::Table>().is_err() {
         runner_tasks.failed_runners.push("pyproject.toml");
     }
     Ok(runner_tasks)

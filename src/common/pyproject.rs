@@ -1,3 +1,4 @@
+use crate::common::parse_pyproject_toml;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -165,16 +166,7 @@ impl ToolPoetry {
 
 impl PyProjectToml {
     pub fn get_default_project() -> Result<Self, std::io::Error> {
-        if let Ok(pyproject_file) = std::env::current_dir().map(|dir| dir.join("pyproject.toml")) {
-            let text = std::fs::read_to_string(pyproject_file).unwrap_or("".to_owned());
-            toml::from_str(&text)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-        } else {
-            Err(
-                std::io::Error::new(std::io::ErrorKind::NotFound, "pyproject.toml not found")
-                    .into(),
-            )
-        }
+        parse_pyproject_toml()
     }
 
     pub fn uv_available(&self) -> bool {

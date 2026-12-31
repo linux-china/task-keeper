@@ -3,7 +3,7 @@ use crate::command_utils::{
     split_command_line, CommandOutput, CustomShell, ShellKind, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
-use crate::common::text::read_text;
+use crate::common::text::{read_text, read_text_or};
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::signals::is_interrupted;
@@ -688,7 +688,7 @@ fn describe_task(task: &VSTask) -> Option<Task> {
 fn parse_tasks_json() -> Result<Vec<VSTask>, Report<KeeperError>> {
     let data = std::env::current_dir()
         .map(|dir| dir.join(".vscode").join("tasks.json"))
-        .map(|path| read_text(path).unwrap_or("{}".to_owned()))
+        .and_then(|path| read_text_or(path, "{}"))
         .change_context(KeeperError::InvalidVsCodeTasksJson)?;
     let (tasks, errors) = parse_tasks(&data)?;
     static WARNING: Once = Once::new();

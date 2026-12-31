@@ -199,6 +199,67 @@ fn test_package_managers_are_not_executed_after_failures() {
     }
 }
 
+/// npm accepts package.json with an invalid character, so it's not obvious that the file is the reason. Files that can't be
+/// read were the same as empty ones, and `tk clean` executed `cargo clean` instead of the task.
+#[test]
+fn test_package_managers_are_not_executed_if_task_files_are_not_readable() {
+    // `?` is replaced by `é` in ISO-8859-1
+    let cases = [
+        ("package.json", r#"{"author": "Ren?", "scripts": {"clean": "x"}}"#, "npm", "TK-202001: failed to parse package.json: "),
+        ("composer.json", r#"{"name": "Ren?", "scripts": {"clean": "x"}}"#, "composer", "TK-207001: failed to parse composer.json: "),
+        ("deno.json", r#"{"name": "Ren?", "tasks": {"clean": "x"}}"#, "deno", "TK-203001: failed to parse deno.json: "),
+        (
+            "jbang-catalog.json",
+            r#"{"aliases": {"clean": {"script-ref": "Ren?.java"}}}"#,
+            "jbang",
+            "TK-209001: failed to parse jbang-catalog.json: ",
+        ),
+        (
+            ".vscode/tasks.json",
+            r#"{"tasks": [{"label": "clean", "command": "echo Ren?"}]}"#,
+            "vscode",
+            "TK-205001: failed to parse .vscode/tasks.json: ",
+        ),
+        (".zed/tasks.json", r#"[{"label": "clean", "command": "echo Ren?"}]"#, "zed", "TK-205002: failed to parse .zed/tasks.json: "),
+        ("pyproject.toml", "# Ren?\n[tool.poe.tasks]\nclean = 'x'\n", "pyproject.toml", "pyproject.toml is ignored: "),
+    ];
+    for (file, content, name, reason) in cases {
+        let latin1: Vec<u8> = content.bytes().map(|byte| if byte == b'?' { 0xE9 } else { byte }).collect();
+        // a directory can't be read even by root, unlike a file without permission
+        for (content, cause) in [(Some(latin1), "stream did not contain valid UTF-8"), (None, "Is a directory")] {
+            let dir = create_project(&[("Cargo.toml", "")], "fake-bin/cargo", "cargo executed", "", 0);
+            for command in ["npm", "composer", "deno", "jbang", "poe"] {
+                write_script(&dir.path().join("fake-bin").join(command), "runner executed", "", 0);
+            }
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match content {
+                Some(content) => std::fs::write(&path, content).unwrap(),
+                None => std::fs::create_dir(&path).unwrap(),
+            }
+            let run = |args: &[&str]| {
+                let output = run_tk(dir.path(), args);
+                let text = [&output.stdout[..], &output.stderr[..]].map(String::from_utf8_lossy).concat();
+                (output.status.code(), text)
+            };
+            let (code, text) = run(&["clean"]);
+            assert_eq!(code, Some(1), "{file}: {text}");
+            assert!(!text.contains("executed"), "{file}: {text}");
+            assert_eq!(text.matches(&format!("{reason}{cause}")).count(), 1, "{file}: {text}");
+            assert!(text.contains(&format!("tasks of {name} can't be listed, and `clean` may be")), "{file}: {text}");
+            // the package manager can still be given, and other runners are not affected
+            let (code, text) = run(&["-r", "cargo", "clean"]);
+            assert!(code == Some(0) && text.contains("cargo executed"), "{file}: {text}");
+            let (code, text) = run(&["hello"]);
+            assert!(code == Some(0) && text.contains("hello from procfile"), "{file}: {text}");
+            // the reason is displayed, but not on stdout, which is read by scripts
+            let summary = run_tk(dir.path(), &["--summary"]);
+            assert_eq!(String::from_utf8_lossy(&summary.stdout), "hello\n", "{file}");
+            assert!(String::from_utf8_lossy(&summary.stderr).contains(cause), "{file}: {summary:?}");
+        }
+    }
+}
+
 /// It's not a failure of the file if the command is not installed, which is usual for projects with several runners.
 #[test]
 fn test_package_managers_are_executed_if_a_runner_is_not_installed() {

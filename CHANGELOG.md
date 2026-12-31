@@ -29,6 +29,10 @@
   and tasks.json of VS Code and Zed failed to be parsed. The first task of Procfile, `queries.sql`, Makefile, `Taskfile.ts`,
   Amberfile and README.md was missing, so `tk build` might run `cargo build` instead. Versions in `.java-version`,
   `.node-version` and `.python-version` were not found
+- Fix task files taken as empty ones if they can't be read, such as for a character that is not UTF-8, or no permission.
+  `tk clean` executed `cargo clean` instead of the script `clean` in package.json. The reason is displayed now, and package
+  managers are refused, as for a syntax error. So are composer.json, deno.json, jbang-catalog.json, pyproject.toml, and
+  tasks.json of VS Code and Zed
 - sq: fix `sq edit <name>` navigating to the wrong line. `sq edit foo` went to `foo-bar:` or the variable `foo := "1"` above it,
   and recipes such as `@foo:` and aliases were not found. If the snippet doesn't exist, it's an error now, and the editor is
   not opened

@@ -4,7 +4,7 @@ pub mod text;
 pub mod tool;
 pub mod version;
 
-use crate::common::text::read_text;
+use crate::common::text::read_text_or;
 use crate::errors::KeeperError;
 use colored::Colorize;
 use error_stack::{Report, ResultExt};
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Once,
 };
@@ -33,8 +33,7 @@ pub fn parse_package_json() -> core::result::Result<PackageJson, Report<KeeperEr
 }
 
 fn read_package_json(dir: &Path) -> core::result::Result<PackageJson, Report<KeeperError>> {
-    let content = read_text(dir.join("package.json")).unwrap_or_else(|_| "{}".to_owned()); // HACK: if file read fails, fallback to empty json
-
+    let content = read_text_or(dir.join("package.json"), "{}").change_context(KeeperError::InvalidPackageJson)?;
     serde_json::from_str::<PackageJson>(&content).change_context(KeeperError::InvalidPackageJson)
 }
 
@@ -48,7 +47,7 @@ pub struct ComposerJson {
 pub fn parse_composer_json() -> Result<ComposerJson, Report<KeeperError>> {
     std::env::current_dir()
         .map(|dir| dir.join("composer.json"))
-        .map(|path| read_text(path).unwrap_or("{}".to_owned()))
+        .and_then(|path| read_text_or(path, "{}"))
         .change_context(KeeperError::InvalidComposerJson)
         .and_then(|data| {
             serde_json::from_str::<ComposerJson>(&data).change_context(KeeperError::InvalidComposerJson)
@@ -236,7 +235,7 @@ pub fn warn_once(once: &Once, warnings: &[String]) {
 ///
 /// An invalid file is ignored with a warning, which is printed only once.
 pub fn pyproject_toml_has_tool(tool_name: &str) -> bool {
-    match parse_pyproject_toml() {
+    match parse_pyproject_toml::<toml::Table>() {
         Ok(pyproject) => has_tool(&pyproject, tool_name),
         Err(e) => {
             static WARNING: Once = Once::new();
@@ -253,11 +252,11 @@ pub fn pyproject_toml_has_tool(tool_name: &str) -> bool {
 }
 
 /// `pyproject.toml` of the current directory. It's empty if the file doesn't exist.
-pub fn parse_pyproject_toml() -> Result<toml::Table, toml::de::Error> {
-    let content = std::env::current_dir()
-        .and_then(|dir| fs::read_to_string(dir.join("pyproject.toml")))
-        .unwrap_or_default();
-    toml::from_str(&content)
+///
+/// It's called for all projects, so the path is relative: `current_dir` fails if the directory has been deleted.
+pub fn parse_pyproject_toml<T: DeserializeOwned>() -> io::Result<T> {
+    let content = read_text_or("pyproject.toml", "")?;
+    toml::from_str(&content).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 fn has_tool(pyproject: &toml::Table, tool_name: &str) -> bool {

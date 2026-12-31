@@ -13,6 +13,17 @@ pub fn read_text(path: impl AsRef<Path>) -> io::Result<String> {
     }
 }
 
+/// Read a file like `read_text`, or return `default` if it doesn't exist.
+///
+/// Other errors, such as invalid UTF-8 or no permission, are returned, because the file may have tasks. If it's taken as
+/// an empty one, `tk clean` executes `cargo clean` instead of the task.
+pub fn read_text_or(path: impl AsRef<Path>, default: &str) -> io::Result<String> {
+    match read_text(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(default.to_owned()),
+        result => result,
+    }
+}
+
 /// Decode UTF-8, or UTF-16 with BOM, which is written by `>` of Windows PowerShell. The BOM is removed.
 ///
 /// In other encodings, such as GBK, invalid characters are replaced by U+FFFD, and `true` is returned.
@@ -85,5 +96,18 @@ mod tests {
             assert_eq!(read_text(&path).ok().as_deref(), expected, "{content:?}");
         }
         assert_eq!(read_text(dir.path().join("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn test_read_text_or() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("package.json");
+        assert_eq!(read_text_or(&path, "{}").unwrap(), "{}");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(read_text_or(&path, "{}").unwrap(), "");
+        std::fs::write(&path, b"{\"author\": \"Ren\xE9\"}").unwrap();
+        assert_eq!(read_text_or(&path, "{}").unwrap_err().kind(), io::ErrorKind::InvalidData);
+        // it exists, but it can't be read
+        assert!(read_text_or(dir.path(), "{}").is_err());
     }
 }

@@ -1,5 +1,5 @@
 use crate::command_utils::{run_command, CommandOutput};
-use crate::common::text::read_text;
+use crate::common::text::read_text_or;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -39,7 +39,7 @@ pub fn is_command_available() -> bool {
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
     std::env::current_dir()
         .map(|dir| dir.join("jbang-catalog.json"))
-        .map(|path| read_text(path).unwrap_or("{}".to_owned()))
+        .and_then(|path| read_text_or(path, "{}"))
         .change_context(KeeperError::InvalidJBangCatalogJson)
         .and_then(|data| {
             serde_json::from_str::<JbangCatalogJson>(&data)

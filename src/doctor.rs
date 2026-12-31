@@ -20,7 +20,7 @@ pub fn diagnose(no_dotenv: bool) -> usize {
         }
     }
     // the reason is already printed by the detection of Poetry above
-    if parse_pyproject_toml().is_err() {
+    if parse_pyproject_toml::<toml::Table>().is_err() {
         problems.count += 1;
     }
     for manager in MANAGERS.iter().filter(|manager| (manager.is_available)()) {

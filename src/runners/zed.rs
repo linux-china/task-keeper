@@ -3,7 +3,7 @@ use crate::command_utils::{
     run_command_with_env_vars, run_user_command_line, unsupported_args, CommandOutput, CustomShell, ShellKind,
 };
 use crate::common::{parse_editor_tasks, warn_once};
-use crate::common::text::read_text;
+use crate::common::text::read_text_or;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -234,7 +234,7 @@ pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
 fn parse_tasks_json() -> Result<Vec<Configuration>, Report<KeeperError>> {
     let data = std::env::current_dir()
         .map(|dir| dir.join(".zed").join("tasks.json"))
-        .map(|path| read_text(path).unwrap_or("[]".to_owned()))
+        .and_then(|path| read_text_or(path, "[]"))
         .change_context(KeeperError::InvalidZedTasksJson)?;
     let (tasks, errors) = parse_tasks(&data)?;
     static WARNING: Once = Once::new();
