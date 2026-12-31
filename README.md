@@ -305,12 +305,14 @@ Available with the following tools:
 
 * [poe](https://github.com/nat-n/poethepoet): `[tool.poe]` detected in `pyproject.toml`
 * [uv](https://github.com/astral-sh/uv): if `uv.lock` or `[tool.uv]` detected in `pyproject.toml`
-* [Poetry](https://python-poetry.org/): Python packaging and dependency management made easy. `tk clean` removes `dist/`, the
-  output directory of `poetry build`
+* [Poetry](https://python-poetry.org/): if `[tool.poetry]` detected in `pyproject.toml`. Without it, `poetry.lock` or
+  `build-backend = "poetry.core.masonry.api"` is detected if the project doesn't use uv or pipenv. `tk clean` removes `dist/`,
+  the output directory of `poetry build`
 * [Invoke](https://www.pyinvoke.org/index.html): a Python library for managing shell-oriented subprocesses and
   organizing executable Python code into CLI-invokable tasks.
 * [pipenv](https://pipenv.pypa.io/en/latest/)
-* requirements.txt: by `uv pip` if `uv` is installed and `.venv` exists, otherwise by `pip`
+* requirements.txt: by `uv pip` if `uv` is installed and `.venv` exists, otherwise by `pip`. It's ignored if the project uses uv,
+  Poetry or pipenv
 
 You can use `uv` to install these tools:
 

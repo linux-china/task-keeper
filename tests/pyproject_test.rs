@@ -73,6 +73,80 @@ fn test_similar_names_and_comments_are_not_detected() {
     }
 }
 
+const BLACK: &str = "[tool.black]\nline-length = 100\n";
+const PROJECT: &str = "[project]\nname = 'demo'\nversion = '0.1.0'\n";
+const POETRY_CORE: &str = "[project]\nname = 'demo'\nversion = '0.1.0'\n\
+    [build-system]\nrequires = ['poetry-core>=2']\nbuild-backend = 'poetry.core.masonry.api'\n";
+
+/// Run `tk install` in a project with `pyproject.toml` and the empty files, and all package managers are installed.
+/// The executed commands are returned.
+fn install_packages(pyproject: &str, files: &[&str]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    for file in files {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    let output = run_tk_in(dir.path(), pyproject, &["pip", "pipenv", "poetry", "uv"], &["install"]);
+    stdout(&output).lines().filter(|line| !line.starts_with("[tk] ")).map(str::to_owned).collect()
+}
+
+/// `requirements.txt` was ignored if there is `pyproject.toml`, even if it's only the configuration of tools
+#[test]
+fn test_requirements_with_pyproject() {
+    let pip = "pip install -r requirements.txt";
+    for (pyproject, file, expected) in [
+        ("", "", pip),
+        (BLACK, "", pip),
+        (PROJECT, "", pip),
+        // other package managers are preferred
+        ("[tool.poetry]\nname = 'demo'\n", "", "poetry install"),
+        (PROJECT, "poetry.lock", "poetry install"),
+        (POETRY_CORE, "", "poetry install"),
+        ("[tool.uv]\npackage = false\n", "", "uv sync"),
+        (PROJECT, "uv.lock", "uv sync"),
+        (BLACK, "Pipfile", "pipenv install"),
+    ] {
+        let files: Vec<&str> = ["requirements.txt", file].into_iter().filter(|file| !file.is_empty()).collect();
+        assert_eq!(install_packages(pyproject, &files), [expected], "{pyproject} {files:?}");
+    }
+    assert!(install_packages(BLACK, &[]).is_empty());
+}
+
+/// Projects of Poetry 2 may have no `[tool.poetry]`
+#[test]
+fn test_poetry_without_tool_table() {
+    for (pyproject, files, expected) in [
+        (POETRY_CORE, &[][..], "poetry install"),
+        (POETRY_CORE, &["poetry.lock"], "poetry install"),
+        (PROJECT, &["poetry.lock"], "poetry install"),
+        // created by `uv init --build-backend poetry`, or migrated from Poetry
+        (POETRY_CORE, &["uv.lock"], "uv sync"),
+        (PROJECT, &["poetry.lock", "uv.lock"], "uv sync"),
+        (POETRY_CORE, &["Pipfile"], "pipenv install"),
+    ] {
+        assert_eq!(install_packages(pyproject, files), [expected], "{pyproject} {files:?}");
+    }
+    assert!(install_packages(PROJECT, &[]).is_empty());
+    let output = run_tk(POETRY_CORE, &["poetry"], &["--list"]);
+    assert!(stdout(&output).contains("poetry: pyproject.toml"), "{output:?}");
+    let output = run_tk(POETRY_CORE, &[], &["--doctor"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stdout(&output).contains("poetry(https://python-poetry.org/) command not available"), "{output:?}");
+}
+
+/// The package manager is unknown, so nothing is installed unless it's given by `--runner`
+#[test]
+fn test_requirements_with_invalid_pyproject() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("requirements.txt"), "").unwrap();
+    let pyproject = "[tool.poetry]\nname = 'demo\n";
+    let output = run_tk_in(dir.path(), pyproject, &["pip"], &["install"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!stdout(&output).contains("pip install"), "{output:?}");
+    assert!(stderr(&output).contains("tasks of pyproject.toml can't be listed"), "{output:?}");
+    let output = run_tk_in(dir.path(), pyproject, &["pip"], &["-r", "pip", "install"]);
+    assert!(stdout(&output).ends_with("\npip install -r requirements.txt\n"), "{output:?}");
+}
+
 #[test]
 fn test_invalid_file_is_reported_once() {
     let pyproject = "[tool.poetry]\nname = 'demo\n";

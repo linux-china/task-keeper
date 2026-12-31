@@ -1,17 +1,23 @@
 use crate::command_utils::{run_command_line_with_args, CommandOutput};
+use crate::common::find_file;
 use crate::errors::KeeperError;
+use crate::managers::{pipenv, poetry, uv};
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
 use which::which;
 
+/// `requirements.txt` is used if there is no other package manager for Python. `pyproject.toml` doesn't mean that there is
+/// one, because it may only have the configuration of tools, such as `[tool.black]`.
 pub fn is_available() -> bool {
-    std::env::current_dir()
-        .map(|dir| {
-            dir.join("requirements.txt").exists()
-                && !dir.join("pyproject.toml").exists()
-                && !dir.join("Pipfile").exists()
-        })
-        .unwrap_or(false)
+    find_file(&["requirements.txt"]).is_some()
+        && !pipenv::is_available()
+        && !poetry::is_available()
+        && !is_uv_project()
+}
+
+/// `uv sync` requires `pyproject.toml`. Without it, `uv.toml` is only the configuration of `uv pip`.
+fn is_uv_project() -> bool {
+    find_file(&["pyproject.toml"]).is_some() && uv::is_available()
 }
 
 pub fn is_command_available() -> bool {

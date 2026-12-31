@@ -186,6 +186,10 @@
   `23.1.13.1+1-nik`, which is Java 21. They are used for `17` and `21` now, if no other JDK of the version is installed. The full
   version of GraalVM, such as `22.2.r17`, is still supported, but not a part of it, such as `22.2`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
+- requirements.txt: detect it even if there is `pyproject.toml`, which may only have the configuration of tools, such as
+  `[tool.black]`, instead of `no tasks found`. It's still ignored if the project uses uv, Poetry or pipenv
+- Poetry: detect projects of Poetry 2 without `[tool.poetry]`, by `poetry.lock` or `build-backend = "poetry.core.masonry.api"`,
+  unless the project uses uv or pipenv
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if
   `.env` has `PORT=8000`, and secrets from CI are kept. Variables such as `PATH` can't be changed by `.env` any more. `sq` and

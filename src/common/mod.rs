@@ -232,11 +232,19 @@ pub fn warn_once(once: &Once, warnings: &[String]) {
 }
 
 /// Whether `tool.<tool_name>` is declared in `pyproject.toml` of the current directory.
-///
-/// An invalid file is ignored with a warning, which is printed only once.
 pub fn pyproject_toml_has_tool(tool_name: &str) -> bool {
-    match parse_pyproject_toml::<toml::Table>() {
-        Ok(pyproject) => has_tool(&pyproject, tool_name),
+    read_valid_pyproject_toml().is_some_and(|pyproject| has_tool(&pyproject, tool_name))
+}
+
+/// Whether `build-backend` of `[build-system]` in `pyproject.toml` of the current directory is the given one.
+pub fn pyproject_toml_has_build_backend(build_backend: &str) -> bool {
+    read_valid_pyproject_toml().is_some_and(|pyproject| has_build_backend(&pyproject, build_backend))
+}
+
+/// An invalid file is ignored with a warning, which is printed only once.
+fn read_valid_pyproject_toml() -> Option<toml::Table> {
+    match parse_pyproject_toml() {
+        Ok(pyproject) => Some(pyproject),
         Err(e) => {
             static WARNING: Once = Once::new();
             WARNING.call_once(|| {
@@ -246,7 +254,7 @@ pub fn pyproject_toml_has_tool(tool_name: &str) -> bool {
                     e.to_string().trim_end()
                 );
             });
-            false
+            None
         }
     }
 }
@@ -263,6 +271,14 @@ fn has_tool(pyproject: &toml::Table, tool_name: &str) -> bool {
     pyproject
         .get("tool")
         .is_some_and(|tools| tools.get(tool_name).is_some())
+}
+
+fn has_build_backend(pyproject: &toml::Table, build_backend: &str) -> bool {
+    pyproject
+        .get("build-system")
+        .and_then(|build_system| build_system.get("build-backend"))
+        .and_then(toml::Value::as_str)
+        == Some(build_backend)
 }
 
 #[cfg(test)]
@@ -471,6 +487,24 @@ mod tests {
             "[other.tool.poetry]",
         ] {
             assert!(detect_tools(content).is_empty(), "{content}");
+        }
+    }
+
+    #[test]
+    fn test_has_build_backend() {
+        for (content, expected) in [
+            ("[build-system]\nrequires = ['poetry-core']\nbuild-backend = 'poetry.core.masonry.api'", true),
+            ("build-system.build-backend = \"poetry.core.masonry.api\"", true),
+            ("[build-system]\nrequires = ['poetry-core']", false),
+            ("[build-system]\nbuild-backend = 'hatchling.build'", false),
+            ("[build-system]\nbuild-backend = ['poetry.core.masonry.api']", false),
+            ("# [build-system]\n# build-backend = 'poetry.core.masonry.api'", false),
+            ("build-backend = 'poetry.core.masonry.api'", false),
+            ("build-system = 'poetry.core.masonry.api'", false),
+            ("", false),
+        ] {
+            let pyproject = toml::from_str(content).unwrap();
+            assert_eq!(has_build_backend(&pyproject, "poetry.core.masonry.api"), expected, "{content}");
         }
     }
 }

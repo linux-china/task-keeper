@@ -446,6 +446,9 @@ fn test_requirements_with_pip() {
         assert_executed(dir.path(), &["install"], "pip executed: install -r requirements.txt");
         assert_executed(dir.path(), &["outdated"], "pip executed: list --no-python-version-warning --outdated");
     }
+    // `uv sync` doesn't work without pyproject.toml, so `uv.toml` doesn't replace requirements.txt
+    let dir = create_project(&["requirements.txt", "uv.toml"], &["pip"]);
+    assert_executed(dir.path(), &["install"], "pip executed: install -r requirements.txt");
     let dir = create_project(&["requirements.txt"], &["uv"]);
     for (args, exit_code) in [("install", 1), ("--doctor", 1)] {
         let (code, stdout) = run_tk(dir.path(), &[args]);

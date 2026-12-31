@@ -1,6 +1,7 @@
 use crate::command_utils::{run_command, unsupported_args, CommandOutput};
-use crate::common::pyproject_toml_has_tool;
+use crate::common::{find_file, pyproject_toml_has_build_backend, pyproject_toml_has_tool};
 use crate::errors::KeeperError;
+use crate::managers::{pipenv, uv};
 use crate::runners;
 use error_stack::{IntoReport, Report};
 use std::collections::HashMap;
@@ -13,8 +14,22 @@ const DIST_DIR: &str = "dist";
 /// of the user, and `poetry build --clean` builds the project again. The command is only displayed, see `clean`.
 const CLEAN_COMMAND: &str = if cfg!(windows) { "rmdir /s /q dist" } else { "rm -rf dist" };
 
+/// `build-backend` of projects created by Poetry
+const BUILD_BACKEND: &str = "poetry.core.masonry.api";
+
 pub fn is_available() -> bool {
-    pyproject_toml_has_tool("poetry")
+    pyproject_toml_has_tool("poetry") || is_project_without_tool()
+}
+
+/// Projects of Poetry 2 may have `[project]` only, without `[tool.poetry]`.
+///
+/// Other tools can build with `poetry-core` too, such as `uv init --build-backend poetry`, and `poetry.lock` may be left
+/// after the migration to them, so Poetry is not used if the project has files of these tools.
+fn is_project_without_tool() -> bool {
+    find_file(&["pyproject.toml"]).is_some()
+        && (find_file(&["poetry.lock"]).is_some() || pyproject_toml_has_build_backend(BUILD_BACKEND))
+        && !uv::is_available()
+        && !pipenv::is_available()
 }
 
 pub fn is_command_available() -> bool {
