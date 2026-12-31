@@ -259,3 +259,34 @@ pub fn get_runner_web_url(runner: &str) -> &'static str {
         _ => "unknown",
     }
 }
+
+/// Helpers shared by tests of runners, which use the task files in the root directory of this project
+#[cfg(test)]
+pub mod test_helper {
+    use super::*;
+
+    /// Names and descriptions of tasks
+    pub fn describe(tasks: &[Task]) -> Vec<(&str, &str)> {
+        tasks.iter().map(|task| (task.name.as_str(), task.description.as_str())).collect()
+    }
+
+    /// Tasks are listed by a command, so it should fail only if the command is not installed.
+    pub fn assert_listed(
+        is_installed: bool,
+        result: Result<Vec<Task>, Report<KeeperError>>,
+        expected: &[(&str, &str)],
+    ) {
+        match result {
+            Ok(tasks) => assert_eq!(describe(&tasks), expected),
+            Err(err) => assert!(!is_installed, "{:?}", err),
+        }
+    }
+
+    /// The task should succeed if its command is installed, otherwise it can't be executed.
+    pub fn assert_run(is_installed: bool, result: Result<CommandOutput, Report<KeeperError>>) {
+        match result {
+            Ok(output) => assert!(output.status.success(), "{}", output.status),
+            Err(err) => assert!(!is_installed, "{:?}", err),
+        }
+    }
+}

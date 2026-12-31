@@ -592,7 +592,8 @@ mod tests {
     #[test]
     fn test_count_lines() {
         let lines: usize = count_lines("Cargo.toml").unwrap();
-        println!("lines: {}", lines);
+        let text = std::fs::read_to_string("Cargo.toml").unwrap();
+        assert_eq!(lines, text.matches('\n').count());
     }
 
     #[test]

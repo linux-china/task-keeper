@@ -315,10 +315,11 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        println!("exits: {}", is_available());
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert!(is_available());
+        let tasks = list_tasks().unwrap();
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        assert_eq!(names, ["bash echo", "java-version"]);
+        assert_eq!(tasks[1].description, "java --version");
     }
 
     #[test]
@@ -369,7 +370,7 @@ mod tests {
 
     #[test]
     fn test_run() {
-        run_task("bash echo", &[], &[], false).unwrap();
+        assert!(run_task("bash echo", &[], &[], false).unwrap().status.success());
     }
 
     #[test]

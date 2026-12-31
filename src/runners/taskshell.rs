@@ -55,12 +55,12 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::describe;
 
     #[test]
+    #[cfg(unix)]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert_eq!(describe(&list_tasks().unwrap()), [("start", ""), ("stop", "")]);
     }
 
     #[test]
@@ -132,10 +132,8 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn test_run() {
-        if let Ok(output) = run_task("start", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert!(run_task("start", &[], &[], true).unwrap().status.success());
     }
 }

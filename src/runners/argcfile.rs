@@ -83,19 +83,16 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_listed, assert_run};
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        let expected = [("build1", "a simple build1"), ("test1", "a simple test1")];
+        assert_listed(is_command_available(), list_tasks(), &expected);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("build1", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("build1", &[], &[], true));
     }
 }

@@ -1242,8 +1242,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn test_run_pipe_line() {
-        run_command_line("ls -al | wc -l", true).unwrap();
+        assert!(run_command_line("ls -al | wc -l", true).unwrap().status.success());
     }
 
     #[cfg(unix)]
@@ -1497,6 +1498,8 @@ mod tests {
         let mut command = Command::new("java");
         command.args(["-version"]);
         let output = intercept_output(&mut command, None).unwrap();
-        println!("{}", output.stderr.unwrap())
+        assert!(output.status.success());
+        let stderr = output.stderr.unwrap();
+        assert!(stderr.contains("version \""), "{}", stderr);
     }
 }

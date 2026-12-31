@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn test_command() {
         let args = shlex::split("java -jar demo.jar \"demo dh\"").unwrap();
-        println!("{:?}", args);
+        assert_eq!(args, ["java", "-jar", "demo.jar", "demo dh"]);
     }
 
     #[test]

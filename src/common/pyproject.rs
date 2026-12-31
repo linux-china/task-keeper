@@ -262,8 +262,11 @@ mod tests {
     #[test]
     fn test_get_default_project() {
         let pyproject = PyProjectToml::get_default_project().unwrap();
-        println!("{:#?}", pyproject);
-        // println!("{:#?}", pyproject.get_poe_tasks());
+        assert!(pyproject.poetry_available());
+        assert_descriptions(
+            pyproject.get_poetry_scripts(),
+            &[("devtest", "mypackage:test.run_tests"), ("my_package_cli", "demo:main")],
+        );
     }
 
     fn assert_descriptions(tasks: Option<BTreeMap<String, String>>, expected: &[(&str, &str)]) {

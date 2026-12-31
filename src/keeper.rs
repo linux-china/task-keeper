@@ -429,6 +429,7 @@ mod tests {
     #[test]
     #[ignore]
     fn test_run_task() {
-        let _ = run_runner_task("npm", "start", &[], &[], true);
+        let result = run_runner_task("npm", "start", &[], &[], true);
+        assert!(result.is_ok(), "{:?}", result);
     }
 }

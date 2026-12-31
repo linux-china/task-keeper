@@ -147,8 +147,9 @@ mod tests {
 
     #[test]
     fn test_init_env() {
+        // it's not changed if the required version is not installed
+        let expected = find_sdk_home().map(PathBuf::into_os_string).or_else(|| env::var_os("NODE_HOME"));
         init_env();
-        println!("NODE_HOME: {}", env::var("NODE_HOME").unwrap());
-        println!("PATH: {}", env::var("PATH").unwrap());
+        assert_eq!(env::var_os("NODE_HOME"), expected);
     }
 }

@@ -1167,6 +1167,7 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::describe;
 
     fn strings(values: &[&str]) -> Vec<CommandString> {
         values.iter().map(|value| CommandString::from(*value)).collect()
@@ -1645,20 +1646,15 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        let command = if cfg!(windows) { "echo windows" } else { "echo good" };
+        assert_eq!(describe(&list_tasks().unwrap()), [("run-tests", command), ("node-version", "node --version")]);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("run-tests", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
-        if let Ok(output) = run_task("node-version", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
+        assert!(run_task("run-tests", &[], &[], true).unwrap().status.success());
+        if which::which("node").is_ok() {
+            assert!(run_task("node-version", &[], &[], true).unwrap().status.success());
         }
     }
 }

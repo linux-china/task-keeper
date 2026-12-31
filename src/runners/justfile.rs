@@ -132,6 +132,7 @@ pub fn template() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_run, describe};
 
     /// Names and descriptions of tasks, which are listed or hidden
     fn parse(json_text: &str, hidden: bool) -> Vec<(String, String)> {
@@ -223,16 +224,20 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
+        match list_tasks() {
+            Ok(tasks) => {
+                let tasks = describe(&tasks);
+                // other recipes are for the development of this project, and may be changed
+                for task in [("help", "display help"), ("hello", ""), ("hello2", "")] {
+                    assert!(tasks.contains(&task), "{:?} is not in {:?}", task, tasks);
+                }
+            }
+            Err(err) => assert!(!is_command_available(), "{:?}", err),
         }
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("hello", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("hello", &[], &[], true));
     }
 }

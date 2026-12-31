@@ -308,29 +308,28 @@ pub fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::describe;
 
     #[test]
     fn test_list_task() {
-        let tasks = list_tasks().unwrap();
-        for task in tasks {
-            println!("Task: {} - {}", task.name, task.runner);
-        }
+        let expected =
+            [("all", ""), ("hello", "echo 'hello'"), ("hello-world", ""), ("python-version", "python3 --version")];
+        assert_eq!(describe(&list_tasks().unwrap()), expected);
     }
 
     #[test]
     fn test_get_script() {
         let project = PyProjectToml::get_default_project().unwrap();
         let script_value = project.get_uv_script("hello-world").unwrap();
-        println!("Script cmd: {:?}", script_value);
+        assert_eq!(script_value.get("call").and_then(Value::as_str), Some("builtins:print('Hello World!')"));
     }
 
     #[test]
     fn test_invoke_cmd_script() {
         let project = PyProjectToml::get_default_project().unwrap();
         let script_value = project.get_uv_script("python-version").unwrap();
-        let script = get_script_cmd(&script_value);
-        println!("script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
+        let script = get_script_cmd(&script_value).unwrap();
+        assert!(invoke_script(&project, &script, &[], &[], true).unwrap().status.success());
     }
 
     #[test]
@@ -338,9 +337,8 @@ mod tests {
     fn test_invoke_call_script() {
         let project = PyProjectToml::get_default_project().unwrap();
         let script_value = project.get_uv_script("hello-world").unwrap();
-        let script = get_script_cmd(&script_value);
-        println!("Script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
+        let script = get_script_cmd(&script_value).unwrap();
+        assert!(invoke_script(&project, &script, &[], &[], true).unwrap().status.success());
     }
 
     #[test]
@@ -348,9 +346,8 @@ mod tests {
     fn test_invoke_chain_script() {
         let project = PyProjectToml::get_default_project().unwrap();
         let script_value = project.get_uv_script("all").unwrap();
-        let script = get_script_cmd(&script_value);
-        println!("Script: {:?}", script);
-        invoke_script(&project, &script.unwrap(), &[], &[], true).unwrap();
+        let script = get_script_cmd(&script_value).unwrap();
+        assert!(invoke_script(&project, &script, &[], &[], true).unwrap().status.success());
     }
 
     fn parse_project(text: &str) -> PyProjectToml {
@@ -546,6 +543,6 @@ line = { chain = ["check --fix 'a b'"] }
     #[test]
     fn test_run_task() {
         let task_name = "hello";
-        run_task(task_name, &[], &[], true).unwrap();
+        assert!(run_task(task_name, &[], &[], true).unwrap().status.success());
     }
 }

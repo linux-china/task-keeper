@@ -159,18 +159,20 @@ fn is_taskwarrior_version(output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_listed, assert_run};
 
     #[test]
     fn test_which_task() {
         if let Some(path) = get_go_task_command() {
-            println!("{:?}", path);
+            assert!(std::path::Path::new(&path).is_file(), "{}", path);
         }
     }
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
+        // the command is required by `list_tasks`
+        if is_command_available() {
+            assert_listed(true, list_tasks(), &[("hello", "Say Hello"), ("hello2", "")]);
         }
     }
 
@@ -356,9 +358,9 @@ task: Available tasks for this project:
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("hello", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
+        // the command is required by `run_task`
+        if is_command_available() {
+            assert_run(true, run_task("hello", &[], &[], true));
         }
     }
 }

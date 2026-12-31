@@ -290,6 +290,7 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_run, describe};
 
     /// Targets of `build.xml`, whose files are written to a temporary directory
     fn load(files: &[(&str, &str)]) -> Targets {
@@ -304,10 +305,6 @@ mod tests {
 
     fn names(targets: &Targets, hidden: bool) -> Vec<&str> {
         targets.tasks.iter().filter(|task| task.hidden == hidden).map(|task| task.name.as_str()).collect()
-    }
-
-    fn describe(tasks: &[Task]) -> Vec<(&str, &str)> {
-        tasks.iter().map(|task| (task.name.as_str(), task.description.as_str())).collect()
     }
 
     #[test]
@@ -477,16 +474,18 @@ Default target: hello
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        let expected = [
+            ("hello-ant", ""),
+            ("init", ""),
+            ("compile", "compile the source"),
+            ("dist", "generate the distribution"),
+            ("clean", "clean up"),
+        ];
+        assert_eq!(describe(&list_tasks().unwrap()), expected);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("compile", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("compile", &[], &[], true));
     }
 }

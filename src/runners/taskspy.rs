@@ -161,6 +161,7 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::assert_run;
 
     /// Names and descriptions of tasks
     type Pairs = Vec<(String, String)>;
@@ -240,9 +241,7 @@ Default task: build-all
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("build", &["--verbose"], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        // invoke refuses options that are not parameters of the task
+        assert_run(is_command_available(), run_task("build", &[], &[], true));
     }
 }

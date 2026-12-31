@@ -94,6 +94,7 @@ fn build_args<'a>(task: &'a str, task_args: &[&'a str], global_args: &[&'a str])
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::assert_run;
 
     #[test]
     fn test_parse_tasks() {
@@ -130,9 +131,7 @@ mod tests {
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("my-ip", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        // not `my-ip`, which requires network
+        assert_run(is_command_available(), run_task("hello", &[], &[], true));
     }
 }

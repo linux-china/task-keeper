@@ -79,11 +79,17 @@ mod tests {
 
     #[test]
     fn test_parse_task_context() {
-        let args = vec!["hello", "second", "-", "linux_china"];
-        println!("{:?}", TaskContext::new(args));
-        let args = vec!["hello", "second", "-n", "linux_china", "--", "--verbose", "--debug"];
-        println!("{:?}", TaskContext::new(args));
-        let args = vec!["hello", "second", "-n", "linux_china", "--"];
-        println!("{:?}", TaskContext::new(args));
+        let parse = |args: &[&'static str]| {
+            let context = TaskContext::new(args.to_vec());
+            (context.names, context.task_options, context.global_options)
+        };
+        let names = vec!["hello", "second"];
+        // `-` only separates the arguments from task names
+        assert_eq!(parse(&["hello", "second", "-", "linux_china"]), (names.clone(), vec!["linux_china"], vec![]));
+        assert_eq!(
+            parse(&["hello", "second", "-n", "linux_china", "--", "--verbose", "--debug"]),
+            (names.clone(), vec!["-n", "linux_china"], vec!["--verbose", "--debug"])
+        );
+        assert_eq!(parse(&["hello", "second", "-n", "linux_china", "--"]), (names, vec!["-n", "linux_china"], vec![]));
     }
 }

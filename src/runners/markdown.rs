@@ -330,6 +330,7 @@ fn parse_markdown_attributes(markdown_attributes: &str) -> HashMap<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::describe;
     use crate::command_utils::run_command_line;
 
     #[test]
@@ -540,9 +541,11 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        let tasks = list_tasks().unwrap();
+        assert!(describe(&tasks).contains(&("myip", "get my internet ip address")), "{:?}", tasks);
+        let runner_of = |name: &str| tasks.iter().find(|task| task.name == name).and_then(|task| task.runner2.as_deref());
+        assert_eq!(runner_of("demo"), Some("sh"));
+        assert_eq!(runner_of("js2"), Some("deno"));
     }
 
     #[test]
@@ -554,10 +557,8 @@ mod tests {
     }
 
     #[test]
-    fn test_run() {
-        if let Ok(output) = run_task("http-methods", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+    fn test_run_missing_task() {
+        let err = run_task("http-methods", &[], &[], true).err().unwrap();
+        assert!(matches!(err.current_context(), KeeperError::TaskNotFound(_)), "{:?}", err);
     }
 }

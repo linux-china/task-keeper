@@ -91,6 +91,7 @@ fn function_call(name: &str, args: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_run, describe};
 
     #[test]
     fn test_function_call() {
@@ -116,16 +117,11 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert_eq!(describe(&list_tasks().unwrap()), [("hello", ""), ("world", "")]);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("hello", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("hello", &[], &[], true));
     }
 }

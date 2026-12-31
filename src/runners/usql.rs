@@ -496,14 +496,16 @@ mod tests {
     fn test_command() {
         let args =
             shlex::split("usql -c \"select DATETIME('now')\" sqlite3://demo.sqlite3").unwrap();
-        println!("{:?}", args);
+        assert_eq!(args, ["usql", "-c", "select DATETIME('now')", "sqlite3://demo.sqlite3"]);
     }
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        let tasks = list_tasks().unwrap();
+        let names: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+        assert_eq!(names, ["version", "get_user", "extensions-statics"]);
+        assert_eq!(tasks[0].code_block.as_deref(), Some("SELECT version();"));
+        assert_eq!(tasks[1].code_block.as_deref(), Some("SELECT * FROM users WHERE id = 1;"));
     }
 
     /// 解析并返回 (任务名, SQL) 列表，便于断言。不能有警告
@@ -691,17 +693,13 @@ SELECT 2;
 
     #[test]
     fn test_dsn_url() {
-        if let Some(dsn_url) = get_dsn_url(&read_queries_sql().unwrap()) {
-            println!("DSN_URL: {}", dsn_url);
-        }
+        assert_eq!(get_dsn_url(&read_queries_sql().unwrap()).as_deref(), Some("duckdb::memory:"));
     }
 
     #[test]
-    fn test_run() {
-        if let Ok(output) = run_task("get_all_users", &[], &[], false) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+    fn test_run_missing_task() {
+        let err = run_task("get_all_users", &[], &[], false).err().unwrap();
+        assert!(matches!(err.current_context(), KeeperError::TaskNotFound(_)), "{:?}", err);
     }
 
     const STANDARD: SqlSyntax = SqlSyntax {

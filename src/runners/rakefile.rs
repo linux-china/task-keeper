@@ -68,6 +68,7 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_listed, assert_run};
 
     #[test]
     fn test_parse_tasks() {
@@ -110,16 +111,11 @@ rake with space            # \n";
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert_listed(is_command_available(), list_tasks(), &[("doit", "doit task"), ("dont", "")]);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("doit", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("doit", &[], &[], true));
     }
 }

@@ -124,12 +124,11 @@ fn get_make_command() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_run, describe};
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert_eq!(describe(&list_tasks().unwrap()), [("hello", ""), ("second", ""), ("clean.h", "")]);
     }
 
     #[test]
@@ -178,9 +177,6 @@ mod tests {
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("hello", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("hello", &[], &[], true));
     }
 }

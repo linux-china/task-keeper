@@ -57,12 +57,16 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::describe;
 
     #[test]
     fn test_list_tasks() {
-        let tasks = list_tasks().unwrap();
-        for task in &tasks {
-            println!("Task: {:?}", task);
-        }
+        let expected = [
+            ("build", "test && _build"),
+            ("serve", "my_app.service:run(debug=True)"),
+            ("test", "pytest --cov=my_app"),
+            ("test-quick", "Run tests excluding those makes as slow."),
+        ];
+        assert_eq!(describe(&list_tasks().unwrap()), expected);
     }
 }

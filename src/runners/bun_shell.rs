@@ -63,13 +63,14 @@ pub fn run_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runners::test_helper::{assert_run, describe};
     #[test]
     fn test_command() {
         let stub = include_str!("./stubs/bunt.min.js").trim();
         let mut full_command = format!("bun -e '{}' 0 ", stub);
         full_command.push_str(" hello");
         let args = shlex::split(&full_command).unwrap();
-        println!("{:?}", args);
+        assert_eq!(args, ["bun", "-e", stub, "0", "hello"]);
     }
 
     #[test]
@@ -85,16 +86,11 @@ mod tests {
 
     #[test]
     fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
+        assert_eq!(describe(&list_tasks().unwrap()), [("hello", ""), ("list_js", "")]);
     }
 
     #[test]
     fn test_run() {
-        if let Ok(output) = run_task("hello", &[], &[], true) {
-            let status_code = output.status.code().unwrap_or(0);
-            println!("exit code: {}", status_code);
-        }
+        assert_run(is_command_available(), run_task("hello", &[], &[], true));
     }
 }
