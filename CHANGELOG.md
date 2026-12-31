@@ -39,6 +39,7 @@
 - sq: fix `sq edit <name>` navigating to the wrong line. `sq edit foo` went to `foo-bar:` or the variable `foo := "1"` above it,
   and recipes such as `@foo:` and aliases were not found. If the snippet doesn't exist, it's an error now, and the editor is
   not opened
+- sq: fix `sq list` failing if `snippets.just` uses unstable features of just, such as `set lists`, although `sq <name>` worked
 - sq: display help if `sq` is executed without arguments, and exit with 2, instead of `Unknown command` with exit code 0
 - Fix task names in README.md truncated at `:`, `.` and non-ASCII characters: `{#db:migrate}` is `db:migrate` now, not `db`
 - VS Code tasks: run tasks in `dependsOn` first, instead of ignoring them. Compound tasks without `command` are supported too

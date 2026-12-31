@@ -114,7 +114,8 @@ fn build_run_args<'a>(snippet_file: &'a str, args: &[&'a str]) -> Vec<&'a str> {
 
 fn list_snippets() {
     let snippet_file = get_snippets_file();
-    let just_args = vec!["just", "-f", snippet_file.to_str().unwrap(), "--list"];
+    // unstable features are enabled as in `run_snippet`, otherwise snippets that can be executed are not listed
+    let just_args = vec!["just", "--unstable", "-f", snippet_file.to_str().unwrap(), "--list"];
     if let Err(code) = just::run(just_args.iter()) {
         std::process::exit(code);
     }
