@@ -4065,6 +4065,7 @@ dependencies = [
  "shell-escape",
  "shlex",
  "signal-hook-registry",
+ "strsim",
  "tempfile",
  "thiserror",
  "tokio",

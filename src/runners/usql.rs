@@ -1,5 +1,6 @@
 use crate::command_utils::{run_command, CommandOutput};
 use crate::common::text::read_text;
+use crate::common::warn_once;
 use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
@@ -7,6 +8,7 @@ use error_stack::{Report, ResultExt};
 use std::collections::HashMap;
 use std::env;
 use std::ops::Range;
+use std::sync::Once;
 use which::which;
 
 pub fn is_available() -> bool {
@@ -20,59 +22,178 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    let queries_sql_text = env::current_dir()
+    let queries_sql_text = read_queries_sql()?;
+    let dsn_url = get_dsn_url(&queries_sql_text).unwrap_or_default();
+    let (statements, warnings) = parse_statements(&queries_sql_text, SqlSyntax::from_dsn(&dsn_url));
+    static WARNING: Once = Once::new();
+    warn_once(&WARNING, &warnings);
+    Ok(statements.iter().map(Statement::to_task).collect())
+}
+
+fn read_queries_sql() -> Result<String, Report<KeeperError>> {
+    env::current_dir()
         .map(|dir| dir.join("queries.sql"))
         .and_then(read_text)
-        .change_context(KeeperError::InvalidQueriesSQL)?;
-    Ok(parse_tasks(&queries_sql_text))
+        .change_context(KeeperError::InvalidQueriesSQL)
 }
 
 /// 语句块类型，对应 `-- QUERY <name>`、`-- EXEC <name>`、`-- MIGRATE <name>`
 const STATEMENT_TYPES: [&str; 3] = ["QUERY", "EXEC", "MIGRATE"];
 
-/// 将 `queries.sql` 内容按语句头拆分为任务，每个语句头都是新语句块的起点。
-/// 没有名称的语句头以及首个语句头之前的 SQL 无法按名称执行，直接忽略，不会并入其他任务
-fn parse_tasks(queries_sql_text: &str) -> Vec<Task> {
-    let mut tasks: Vec<Task> = vec![];
-    let mut current: Option<(&str, Vec<&str>)> = None;
-    for line in queries_sql_text.lines() {
-        if let Some(comment) = line.strip_prefix("--") {
-            let mut words = comment.split_whitespace();
-            if words.next().is_some_and(|word| STATEMENT_TYPES.contains(&word)) {
-                if let Some((name, sql_lines)) = current.take() {
-                    tasks.push(create_task(name, &sql_lines));
-                }
-                current = words.next().map(|name| (name, vec![]));
+/// 语句头的写法
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HeaderSpelling {
+    /// 顶格且大写，任何位置都是语句头
+    Standard,
+    /// 小写或有缩进，也可能是普通注释，需要根据前面的 SQL 判断
+    Relaxed,
+    /// 类型拼错，例如 `-- EXCE purge`、`-- EXECUTE purge`
+    Misspelled,
+}
+
+/// 语句头，或形似语句头的注释
+#[derive(Debug, PartialEq)]
+struct Header<'a> {
+    spelling: HeaderSpelling,
+    statement_type: &'static str,
+    name: Option<&'a str>,
+}
+
+impl<'a> Header<'a> {
+    /// 不标准的写法只允许名称后面有 `:one` 这样的选项，否则是普通注释，例如 `-- query active users only`
+    fn parse(line: &'a str) -> Option<Self> {
+        let mut words = line.trim_start().strip_prefix("--")?.split_whitespace();
+        let word = words.next()?;
+        let name = words.next();
+        let is_upper_case = STATEMENT_TYPES.contains(&word);
+        if !is_upper_case && !words.all(|option| option.starts_with(':')) {
+            return None;
+        }
+        let same_type = STATEMENT_TYPES.into_iter().find(|name| name.eq_ignore_ascii_case(word));
+        let (spelling, statement_type) = match same_type {
+            Some(statement_type) if is_upper_case && line.starts_with("--") => {
+                (HeaderSpelling::Standard, statement_type)
             }
-        } else if !line.is_empty() {
-            if let Some((_, sql_lines)) = current.as_mut() {
-                sql_lines.push(line);
+            Some(statement_type) => (HeaderSpelling::Relaxed, statement_type),
+            None => (HeaderSpelling::Misspelled, find_similar_type(word)?),
+        };
+        Some(Header { spelling, statement_type, name })
+    }
+
+    fn describe_doubt(&self, line: &str, line_number: usize) -> String {
+        format!(
+            "`{}` on line {} of queries.sql looks like a statement header. Please change it to `-- {} {}`, \
+             or reword it if it's a comment",
+            line.trim(),
+            line_number,
+            self.statement_type,
+            self.name.unwrap_or("<name>")
+        )
+    }
+}
+
+/// 与 `word` 最多相差一个字符，或相邻字符颠倒的语句块类型，以及容易混淆的单词
+fn find_similar_type(word: &str) -> Option<&'static str> {
+    match word.to_ascii_uppercase().as_str() {
+        "EXECUTE" => Some("EXEC"),
+        "MIGRATION" => Some("MIGRATE"),
+        word => STATEMENT_TYPES.into_iter().find(|name| strsim::osa_distance(name, word) <= 1),
+    }
+}
+
+/// `queries.sql` 中的语句块，每个语句块是一个任务
+#[derive(Debug)]
+struct Statement<'a> {
+    name: &'a str,
+    spelling: HeaderSpelling,
+    sql_lines: Vec<&'a str>,
+    /// 形似语句头的注释的行号，它后面的 SQL 可能属于其他任务，不能执行
+    doubtful_line: Option<usize>,
+}
+
+impl<'a> Statement<'a> {
+    fn new(name: &'a str, spelling: HeaderSpelling) -> Self {
+        Statement { name, spelling, sql_lines: vec![], doubtful_line: None }
+    }
+
+    fn sql(&self) -> String {
+        self.sql_lines.join("\n")
+    }
+
+    /// 不标准的语句头后面没有 SQL 时只是注释，例如文件开头的 `-- Query examples`
+    fn is_task(&self) -> bool {
+        self.spelling == HeaderSpelling::Standard || !self.sql_lines.is_empty()
+    }
+
+    fn to_task(&self) -> Task {
+        task!(self.name, "usql", "", "", Some(self.sql()))
+    }
+}
+
+/// 将 `queries.sql` 内容按语句头拆分为语句块，并返回需要显示的警告。
+/// 没有名称的语句头以及首个语句头之前的 SQL 无法按名称执行，直接忽略，不会并入其他任务。
+///
+/// 不标准的语句头可能是普通注释。前面的 SQL 已经以分号结束时才视为语句头，否则可能会截断语句，
+/// 例如丢掉 `DELETE` 的 `WHERE`。无法判断时，两种理解都可能执行错误的 SQL，所在的任务不能执行
+fn parse_statements(queries_sql_text: &str, syntax: SqlSyntax) -> (Vec<Statement<'_>>, Vec<String>) {
+    let mut statements: Vec<Statement> = vec![];
+    let mut warnings = vec![];
+    let mut current: Option<Statement> = None;
+    // 形似语句头的注释，后面有 SQL 时才有影响
+    let mut doubt: Option<(usize, String)> = None;
+    for (index, line) in queries_sql_text.lines().enumerate() {
+        if let Some(header) = Header::parse(line) {
+            let position = match &current {
+                Some(statement) if header.spelling != HeaderSpelling::Standard => {
+                    find_position_after(&statement.sql(), syntax)
+                }
+                _ => SqlPosition::BetweenStatements,
+            };
+            let starts_statement = match header.spelling {
+                HeaderSpelling::Standard => true,
+                HeaderSpelling::Relaxed => header.name.is_some() && position == SqlPosition::BetweenStatements,
+                HeaderSpelling::Misspelled => false,
+            };
+            if starts_statement {
+                statements.extend(current.take().filter(Statement::is_task));
+                current = header.name.map(|name| Statement::new(name, header.spelling));
+                doubt = None;
+                continue;
+            }
+            if position != SqlPosition::InsideLiteral {
+                doubt = Some((index + 1, header.describe_doubt(line, index + 1)));
+                continue;
             }
         }
+        if line.is_empty() || line.starts_with("--") {
+            continue;
+        }
+        if !line.trim().is_empty()
+            && let Some((line_number, warning)) = doubt.take()
+        {
+            warnings.push(warning);
+            if let Some(statement) = current.as_mut() {
+                statement.doubtful_line.get_or_insert(line_number);
+            }
+        }
+        if let Some(statement) = current.as_mut() {
+            statement.sql_lines.push(line);
+        }
     }
-    if let Some((name, sql_lines)) = current {
-        tasks.push(create_task(name, &sql_lines));
-    }
-    tasks
+    statements.extend(current.filter(Statement::is_task));
+    (statements, warnings)
 }
 
 /// 环境变量 `DSN_URL` 优先，其次是 `queries.sql` 中的 `-- DSN_URL=`，空值视为没有设置
-fn get_dsn_url() -> Option<String> {
+fn get_dsn_url(queries_sql_text: &str) -> Option<String> {
     let dsn_url = env::var("DSN_URL").ok().filter(|url| !url.trim().is_empty());
     dsn_url.or_else(|| {
-        env::current_dir()
-            .map(|dir| dir.join("queries.sql"))
-            .and_then(read_text)
-            .ok()?
+        queries_sql_text
             .lines()
             .find_map(|line| line.strip_prefix("-- DSN_URL="))
             .map(|url| url.trim().to_string())
             .filter(|url| !url.is_empty())
     })
-}
-
-fn create_task(task_name: &str, sql_lines: &[&str]) -> Task {
-    task!(task_name, "usql", "", "", Some(sql_lines.join("\n")))
 }
 
 /// 因数据库而异、会影响参数识别的 SQL 词法规则
@@ -151,14 +272,55 @@ fn is_row_count_expected(previous: [&[u8]; 3]) -> bool {
     }
 }
 
-/// 从左到右扫描一次，返回 SQL 中每个 `:xx` 形式的参数。
-/// 跳过字符串、带引号的标识符、注释、`::` 类型转换和 `\:` 转义。
-/// 分隔符都是 ASCII 字符，按字节扫描不会切断 UTF-8 字符
+/// 返回 SQL 中每个 `:xx` 形式的参数，不含字符串、带引号的标识符和注释中的
 fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<SqlParameter> {
     let bytes = sql.as_bytes();
     let mut params = vec![];
-    // 当前位置之前的词法单元，不含空白和注释
+    // 当前位置之前的词法单元
     let mut previous: [&[u8]; 3] = [b""; 3];
+    for range in tokenize(sql, syntax) {
+        let token = &bytes[range.clone()];
+        if matches!(token, [b':', next, ..] if *next != b':') {
+            params.push(SqlParameter {
+                range,
+                is_row_count: is_row_count_expected(previous),
+            });
+        }
+        previous = [previous[1], previous[2], token];
+    }
+    params
+}
+
+/// 一段 SQL 之后的位置
+#[derive(Debug, PartialEq)]
+enum SqlPosition {
+    /// 前面的语句已经以分号结束
+    BetweenStatements,
+    /// 前面的语句没有结束，或没有 SQL
+    InsideStatement,
+    /// 在没有结束的字符串、带引号的标识符或块注释中
+    InsideLiteral,
+}
+
+/// 判断 `sql` 的下一行所处的位置。在下一行加上分号，如果它不是单独的词法单元，就是在字符串或注释中
+fn find_position_after(sql: &str, syntax: SqlSyntax) -> SqlPosition {
+    let text = format!("{}\n;", sql);
+    let mut tokens = tokenize(&text, syntax);
+    if tokens.pop() != Some(text.len() - 1..text.len()) {
+        SqlPosition::InsideLiteral
+    } else if tokens.pop().is_some_and(|token| &text[token] == ";") {
+        SqlPosition::BetweenStatements
+    } else {
+        SqlPosition::InsideStatement
+    }
+}
+
+/// 从左到右扫描一次，返回每个词法单元的位置，不含空白和注释。
+/// 字符串、带引号的标识符、`:xx` 参数、`::` 类型转换和 `\:` 转义都是一个词法单元。
+/// 分隔符都是 ASCII 字符，按字节扫描不会切断 UTF-8 字符
+fn tokenize(sql: &str, syntax: SqlSyntax) -> Vec<Range<usize>> {
+    let bytes = sql.as_bytes();
+    let mut tokens = vec![];
     let mut pos = 0;
     while pos < bytes.len() {
         let next = bytes.get(pos + 1).copied();
@@ -186,20 +348,15 @@ fn find_sql_parameters(sql: &str, syntax: SqlSyntax) -> Vec<SqlParameter> {
             b':' if next == Some(b':') => pos + 2,
             b'\\' if next == Some(b':') => pos + 2,
             b':' if next.is_some_and(|b| is_identifier_byte(b) && !b.is_ascii_digit()) => {
-                let end = skip_identifier(bytes, pos + 1);
-                params.push(SqlParameter {
-                    range: pos..end,
-                    is_row_count: is_row_count_expected(previous),
-                });
-                end
+                skip_identifier(bytes, pos + 1)
             }
             b if is_identifier_byte(b) => skip_identifier(bytes, pos),
             _ => pos + 1,
         };
-        previous = [previous[1], previous[2], &bytes[pos..end]];
+        tokens.push(pos..end);
         pos = end;
     }
-    params
+    tokens
 }
 
 /// 返回 `start` 之后首个 `delimiter` 的结束位置，找不到则返回 SQL 末尾
@@ -301,19 +458,27 @@ pub fn run_task(
     global_args: &[&str],
     verbose: bool,
 ) -> Result<CommandOutput, Report<KeeperError>> {
-    let dsn_url = get_dsn_url().ok_or_else(|| {
+    let queries_sql_text = read_queries_sql()?;
+    let dsn_url = get_dsn_url(&queries_sql_text).ok_or_else(|| {
         let reason = "no database for queries.sql, please set the environment variable DSN_URL, \
                       or add a line such as `-- DSN_URL=sqlite://demo.sqlite3` to queries.sql";
         KeeperError::FailedToRunTasks(reason.to_owned())
     })?;
-    let tasks = list_tasks()?;
-    let task = tasks
+    let syntax = SqlSyntax::from_dsn(&dsn_url);
+    // 警告在列出任务时已经显示
+    let (statements, _) = parse_statements(&queries_sql_text, syntax);
+    let statement = statements
         .iter()
-        .find(|t| t.name == task)
+        .find(|statement| statement.name == task)
         .ok_or_else(|| KeeperError::TaskNotFound(task.to_string()))?;
-    let sql = task.code_block.clone().unwrap();
+    if let Some(line_number) = statement.doubtful_line {
+        return Err(Report::new(KeeperError::FailedToRunTasks(format!(
+            "'{}' is not executed, because SQL after line {} of queries.sql may belong to another task",
+            task, line_number
+        ))));
+    }
     // 提取 SQL 中的 `:xx` 形式的所有参数，提示用户输入，然后进行替换
-    let sql = replace_sql_parameters(&sql, SqlSyntax::from_dsn(&dsn_url))?;
+    let sql = replace_sql_parameters(&statement.sql(), syntax)?;
     let mut args = vec![];
     args.extend(global_args);
     args.extend(task_args);
@@ -341,12 +506,19 @@ mod tests {
         }
     }
 
-    /// 解析并返回 (任务名, SQL) 列表，便于断言
+    /// 解析并返回 (任务名, SQL) 列表，便于断言。不能有警告
     fn parse_to_pairs(text: &str) -> Vec<(String, String)> {
-        parse_tasks(text)
-            .into_iter()
-            .map(|task| (task.name, task.code_block.unwrap()))
-            .collect()
+        let (statements, warnings) = parse_statements(text, STANDARD);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        assert!(statements.iter().all(|statement| statement.doubtful_line.is_none()));
+        statements.iter().map(|statement| pair(statement.name, &statement.sql())).collect()
+    }
+
+    /// 返回 (任务名, 可疑的行号) 列表和警告的数量
+    fn parse_doubts(text: &str) -> (Vec<(&str, Option<usize>)>, usize) {
+        let (statements, warnings) = parse_statements(text, STANDARD);
+        let doubts = statements.iter().map(|statement| (statement.name, statement.doubtful_line)).collect();
+        (doubts, warnings.len())
     }
 
     fn pair(name: &str, sql: &str) -> (String, String) {
@@ -418,8 +590,108 @@ SELECT version();
     }
 
     #[test]
+    fn test_parse_relaxed_headers() {
+        // 小写、缩进的语句头不能并入上一个任务
+        let text = r#"-- Query examples
+-- QUERY find_users
+SELECT * FROM users; -- all of them
+
+-- exec purge
+DELETE FROM users;
+  -- Migrate add_email
+ALTER TABLE users ADD COLUMN email TEXT;
+/* the last one */
+	--query get_user :one
+SELECT * FROM users WHERE id = 1
+"#;
+        assert_eq!(
+            parse_to_pairs(text),
+            vec![
+                pair("find_users", "SELECT * FROM users; -- all of them"),
+                pair("purge", "DELETE FROM users;"),
+                pair("add_email", "ALTER TABLE users ADD COLUMN email TEXT;\n/* the last one */"),
+                pair("get_user", "SELECT * FROM users WHERE id = 1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_comments_similar_to_headers() {
+        // 名称后面还有其他单词的是普通注释
+        let text = r#"-- QUERY active_users
+-- query active users only
+SELECT * FROM users;
+-- migrated from the old table
+SELECT 1;
+-- every user
+SELECT 2;
+"#;
+        assert_eq!(
+            parse_to_pairs(text),
+            vec![pair("active_users", "SELECT * FROM users;\nSELECT 1;\nSELECT 2;")]
+        );
+        // 字符串和块注释的内容不是语句头，不能截断
+        for (start, end) in [("$$", "$$"), ("'", "'"), ("/*", "*/")] {
+            let sql = format!("SELECT 1 {}\n  a;\n  -- exec purge\n  -- exce purge\n  b; {};", start, end);
+            assert_eq!(parse_to_pairs(&format!("-- EXEC f\n{}", sql)), vec![pair("f", &sql)]);
+        }
+    }
+
+    #[test]
+    fn test_parse_doubtful_headers() {
+        for header in [
+            // 拼错
+            "-- EXCE purge",
+            "-- exe purge",
+            "  -- EXECC purge :one",
+            "-- EXEC: purge",
+            "-- EXECUTE purge",
+            "-- QUREY purge",
+            "-- Migration purge",
+            // 没有名称
+            "-- exec",
+        ] {
+            let text = format!("-- QUERY users\nSELECT 1;\n\n{}\nDELETE FROM users;\n-- QUERY other\nSELECT 2;", header);
+            assert_eq!(parse_doubts(&text), (vec![("users", Some(4)), ("other", None)], 1), "{}", header);
+            // 后面没有 SQL 时没有影响
+            let text = format!("{}\n \n-- QUERY users\nSELECT 1;\n{}\n", header, header);
+            assert_eq!(parse_doubts(&text), (vec![("users", None)], 0), "{}", header);
+            // 不属于任何任务的 SQL 不会被执行，但要显示警告
+            assert_eq!(parse_doubts(&format!("{}\nDELETE FROM users;", header)), (vec![], 1), "{}", header);
+        }
+        // 可能是语句中间的注释，拆分会丢掉 `WHERE`
+        for sql in ["DELETE FROM users", "DELETE FROM users -- all;", "", "SELECT ';'"] {
+            let text = format!("-- EXEC purge\n{}\n-- query inactive\nWHERE active = 0;", sql);
+            assert_eq!(parse_doubts(&text), (vec![("purge", Some(3))], 1), "{}", sql);
+        }
+        // 大写且顶格的始终是语句头
+        assert_eq!(
+            parse_to_pairs("-- QUERY a\nSELECT 1\n-- EXEC b\nDELETE FROM users"),
+            vec![pair("a", "SELECT 1"), pair("b", "DELETE FROM users")]
+        );
+    }
+
+    #[test]
+    fn test_describe_doubt() {
+        for (line, suggestion) in [("  -- EXCE purge :one", "`-- EXEC purge`"), ("-- query", "`-- QUERY <name>`")] {
+            let warning = Header::parse(line).unwrap().describe_doubt(line, 4);
+            assert!(warning.starts_with(&format!("`{}` on line 4 of queries.sql", line.trim())), "{}", warning);
+            assert!(warning.contains(suggestion), "{}", warning);
+        }
+    }
+
+    #[test]
+    fn test_find_position_by_syntax() {
+        // 字符串的转义规则因数据库而异
+        let sql = r"SELECT 'it\'s';";
+        assert_eq!(find_position_after(sql, MYSQL), SqlPosition::BetweenStatements);
+        assert_eq!(find_position_after(sql, STANDARD), SqlPosition::InsideLiteral);
+        assert_eq!(find_position_after("", STANDARD), SqlPosition::InsideStatement);
+    }
+
+    #[test]
     fn test_dsn_url() {
-        if let Some(dsn_url) = get_dsn_url() {
+        if let Some(dsn_url) = get_dsn_url(&read_queries_sql().unwrap()) {
             println!("DSN_URL: {}", dsn_url);
         }
     }

@@ -53,6 +53,7 @@ async-nats = "0.53"
 minio = "0.4"
 rprompt= "2.2"
 makefile-lossless="0.4.9"
+strsim = "0.11"
 enable-ansi-support = "0.3.1"
 ctrlc = "3.5"
 

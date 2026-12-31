@@ -16,6 +16,9 @@
   ClickHouse and Snowflake. `\' OR 1=1 -- ` ended the string before, and `C:\new` was saved with a line break
 - usql: support parameters for the number of rows, such as `LIMIT :size OFFSET :start`, with MySQL and MariaDB. `LIMIT '10'`
   was a syntax error. They are replaced by integers now, and other parameters are still strings
+- Fix SQL of usql executed by another task, if its header is in lower case, indented or misspelled. With `-- exec purge` after
+  `-- QUERY find_users`, `tk find_users` executed `DELETE FROM users` of `purge` too. The case and blanks are ignored now. For
+  headers such as `-- EXCE purge`, a warning is displayed, and the task before it is refused
 - Gradle and Maven: use `gradle` or `mvn` in PATH if `gradlew` or `mvnw` is not executable, with a warning to run
   `chmod +x gradlew`, instead of `command not found: ./gradlew`. `tk --doctor` reports it too
 - Fix panic if any environment variable is not valid UTF-8

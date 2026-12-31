@@ -426,6 +426,13 @@ SQL Types support now:
 - EXEC: update data
 - MIGRATE: schema migration
 
+The case of types and blanks before `--` are ignored, so `-- exec purge` is a header too. It should follow a statement that
+ends with `;`, and only options such as `:one` are allowed after the name, otherwise it may be a comment, such as
+`-- query active users only`. `-- EXEC purge` without blanks before it is always a header.
+
+If a comment looks like a header, such as `-- EXCE purge`, or `-- exec purge` in the middle of a statement, a warning is
+displayed, and the task that contains it is not executed, because the SQL after it may belong to another task.
+
 ### Tasks from README.md
 
 Task keeper will parse README.md and extract tasks with the following code block format:
