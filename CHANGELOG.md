@@ -176,6 +176,8 @@
 - Maven: support `<java.version>1.8</java.version>` in `pom.xml`, which was ignored, so the default JDK was used even if JDK 8 is
   installed. `maven.compiler.release` and `maven.compiler.source` are supported too if there is no `java.version`, so tasks may
   run with another installed JDK than before. Please use `.java-version` or `.sdkmanrc` to choose a different one
+- Maven: ignore comments in `pom.xml`. `<!-- <java.version>8</java.version> -->` was used instead of the version after it, and
+  `start` ran `mvn spring-boot:run` even if `spring-boot-starter-web` is commented out
 - Set `GRAALVM_HOME` for all distributions of GraalVM in SDKMAN, such as `21.0.2-graalce`, `21.0.0.0-graal`, `23.1.13.1+1-nik` and
   `23.1.0.0-mandrel`, instead of `-grl` only, which is not available anymore
 - Fix GraalVM used for a wrong Java version: `22` in `.java-version` matched `22.2.r17-grl`, which is Java 17, and `23` matched

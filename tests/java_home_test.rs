@@ -122,6 +122,19 @@ fn test_java_8_of_pom() {
     }
 }
 
+#[test]
+fn test_java_version_in_comments_of_pom() {
+    for (properties, java_home) in [
+        ("<!-- <java.version>8</java.version> -->\n<java.version>11</java.version>", INSTALLED_JDK),
+        ("<!--\n<java.version>11</java.version>\n-->", "jdk21"),
+    ] {
+        let dir = create_project(&[("pom.xml", &format!("<project><properties>{properties}</properties></project>"))]);
+        write_jdk(&dir.path().join(".sdkman/candidates/java/8.0.392-tem/bin/java"), "1.8.0_392");
+        write_jdk(&dir.path().join("jdk21/bin/java"), "21.0.8");
+        assert_eq!(get_java_home(dir.path(), Some("jdk21")), java_home, "{properties}");
+    }
+}
+
 /// These versions are those to run the build tool.
 #[test]
 fn test_required_jdk_overrides_default_jdk() {

@@ -3,6 +3,7 @@ use crate::common::version::{get_wrapper_version, is_older};
 use crate::errors::KeeperError;
 use crate::managers::warn_ignored_wrapper;
 use error_stack::{IntoReport, Report};
+use regex::{Captures, Regex};
 use serde::Deserialize;
 use std::collections::HashMap;
 use which::which;
@@ -140,16 +141,32 @@ fn get_start_command_line() -> String {
         .map(|dir| dir.join("pom.xml"))
         .and_then(std::fs::read_to_string)
         .unwrap_or("<project></project>".to_owned());
+    format!("{} {}", get_mvn_command(), get_start_goal(&pom_xml))
+}
+
+fn get_start_goal(pom_xml: &str) -> &'static str {
+    let pom_xml = remove_comments(pom_xml);
     if pom_xml.contains("<artifactId>spring-boot-starter-web</artifactId>")
         || pom_xml.contains("<artifactId>spring-boot-starter-webflux</artifactId>")
         || pom_xml.contains("<artifactId>spring-boot-starter-webmvc</artifactId>")
     {
-        format!("{} spring-boot:run", get_mvn_command())
+        "spring-boot:run"
     } else if pom_xml.contains("<artifactId>quarkus-maven-plugin</artifactId>") {
-        format!("{} quarkus:dev", get_mvn_command())
+        "quarkus:dev"
     } else {
-        format!("{} exec:java", get_mvn_command())
+        "exec:java"
     }
+}
+
+/// Remove comments of `pom.xml`, but not `<!--` in CDATA, which is text. Nothing is left in their places, because
+/// `2<!-- LTS -->1` is `21`.
+pub fn remove_comments(pom_xml: &str) -> String {
+    let regex = Regex::new(r"(?s)(<!\[CDATA\[.*?\]\]>)|<!--.*?-->").unwrap();
+    regex
+        .replace_all(pom_xml, |captures: &Captures| {
+            captures.get(1).map_or("", |cdata| cdata.as_str()).to_owned()
+        })
+        .into_owned()
 }
 
 #[derive(Deserialize, Debug)]
@@ -186,6 +203,44 @@ mod tests {
         assert_eq!(skills_args(&["--dir=x"]), vec!["-Ddir=x"]);
         assert_eq!(skills_args(&["-dir=x", "-X"]), vec!["-Ddir=x", "-X"]);
         assert_eq!(skills_args(&["-Ddir=x"]), vec!["-Ddir=x"]);
+    }
+
+    #[test]
+    fn test_get_start_goal() {
+        let artifact = |id: &str| format!("<dependency>\n  <artifactId>{id}</artifactId>\n</dependency>");
+        for (id, goal) in [
+            ("spring-boot-starter-web", "spring-boot:run"),
+            ("spring-boot-starter-webflux", "spring-boot:run"),
+            ("spring-boot-starter-webmvc", "spring-boot:run"),
+            ("quarkus-maven-plugin", "quarkus:dev"),
+            ("junit", "exec:java"),
+        ] {
+            let xml = artifact(id);
+            assert_eq!(get_start_goal(&xml), goal, "{xml}");
+            assert_eq!(get_start_goal(&format!("<!-- web -->{xml}<!-- end -->")), goal, "{xml}");
+            assert_eq!(get_start_goal(&format!("<!--\n{xml}\n-->")), "exec:java", "{xml}");
+        }
+        // migrated from Spring Boot to Quarkus
+        let xml = format!("<!-- {} -->\n{}", artifact("spring-boot-starter-web"), artifact("quarkus-maven-plugin"));
+        assert_eq!(get_start_goal(&xml), "quarkus:dev");
+        assert_eq!(get_start_goal(""), "exec:java");
+    }
+
+    #[test]
+    fn test_remove_comments() {
+        for (xml, expected) in [
+            ("<a/><!-- x --><b/><!--\n<c/>\n--><d/>", "<a/><b/><d/>"),
+            ("<v>2<!-- LTS -->1</v>", "<v>21</v>"),
+            ("<!----><a/><!-- - > -- --><b/>", "<a/><b/>"),
+            // the text of CDATA
+            ("<a><![CDATA[ <!-- ]]></a><b/><!-- x -->", "<a><![CDATA[ <!-- ]]></a><b/>"),
+            ("<!-- <![CDATA[ --><a/><!-- ]]> -->", "<a/>"),
+            // Maven refuses the file
+            ("<a/><!-- <b/>", "<a/><!-- <b/>"),
+            ("", ""),
+        ] {
+            assert_eq!(remove_comments(xml), expected, "{xml}");
+        }
     }
 
     #[test]

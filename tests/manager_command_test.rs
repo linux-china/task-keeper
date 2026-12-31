@@ -255,6 +255,17 @@ fn test_gradle_start() {
     assert!(stdout.contains("gradle: build.gradle - ") && !stdout.contains("start"), "{stdout}");
 }
 
+#[test]
+fn test_maven_start() {
+    let web = "<dependency>\n<artifactId>spring-boot-starter-web</artifactId>\n</dependency>";
+    for (dependencies, goal) in [(web.to_owned(), "spring-boot:run"), (format!("<!--\n{web}\n-->"), "exec:java")] {
+        let dir = create_project(&[], &["mvn"]);
+        let xml = format!("<project><dependencies>{dependencies}</dependencies></project>");
+        std::fs::write(dir.path().join("pom.xml"), xml).unwrap();
+        assert_executed(dir.path(), &["start"], &format!("mvn executed: {goal}"));
+    }
+}
+
 /// The build directory is that configured by Meson. CMake generates `compile_commands.json` too.
 #[test]
 fn test_meson_build_dir() {

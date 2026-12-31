@@ -1,6 +1,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
-use crate::managers::gradle::remove_comments;
+use crate::managers::{gradle, maven};
 use crate::polyglot::PATH_SEPARATOR;
 use crate::polyglot::sdkman::read_sdkmanrc;
 use crate::polyglot::sdk::{
@@ -62,7 +62,8 @@ pub fn get_default_version() -> Option<String> {
 /// `java.version` is the property of Spring Boot, and the others are those of the compiler plugin of Maven.
 /// The next one is used if it's not a number, such as `${jdk.version}`.
 fn extract_java_version_from_pom(xml: &str) -> Option<String> {
-    let extract = |property: &str| extract_java_version(xml, &format!("<{}>", property), &format!("</{}", property));
+    let xml = maven::remove_comments(xml);
+    let extract = |property: &str| extract_java_version(&xml, &format!("<{}>", property), &format!("</{}", property));
     if let Some(version) = extract("java.version") {
         return Some(version);
     }
@@ -76,7 +77,7 @@ fn extract_java_version_from_pom(xml: &str) -> Option<String> {
 
 /// Both `JavaLanguageVersion.of(21)` and `JavaLanguageVersion.of("21")` are valid.
 fn extract_java_version_from_gradle(code: &str) -> Option<String> {
-    extract_java_version(&remove_comments(code), "JavaLanguageVersion.of(", ")")
+    extract_java_version(&gradle::remove_comments(code), "JavaLanguageVersion.of(", ")")
 }
 
 /// Java version between `start` and the first `end` after it, which may be quoted.
@@ -347,7 +348,20 @@ mod tests {
         // the closing tag in the comment is before the opening one
         let xml = "<!-- </java.version> --><java.version>21</java.version>";
         assert_eq!(Some("21".to_string()), extract_java_version_from_pom(xml));
-        for xml in ["", "<java.version>", "<java.version>21\n</properties>", "</java.version><java.version>21"] {
+        for xml in [
+            "<!-- <java.version>8</java.version> -->\n<java.version>21</java.version>",
+            "<!--\n<java.version>8</java.version>\n-->\n<maven.compiler.release>21</maven.compiler.release>",
+            "<java.version><!-- LTS -->21<!-- not 25 --></java.version>",
+        ] {
+            assert_eq!(Some("21".to_string()), extract_java_version_from_pom(xml), "{}", xml);
+        }
+        for xml in [
+            "",
+            "<java.version>",
+            "<java.version>21\n</properties>",
+            "</java.version><java.version>21",
+            "<!-- <java.version>8</java.version> -->",
+        ] {
             assert_eq!(None, extract_java_version_from_pom(xml), "{}", xml);
         }
     }
