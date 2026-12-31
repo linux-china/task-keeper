@@ -4,4 +4,4 @@ build:
   zig build --summary all
 
 run:
-  zig run --summary all
+  zig build run --summary all
