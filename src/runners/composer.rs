@@ -4,6 +4,8 @@ use crate::errors::KeeperError;
 use crate::models::Task;
 use crate::task;
 use error_stack::Report;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use which::which;
 
 /// Events of Composer, which executes their scripts by itself, such as `post-install-cmd` after `composer install`.
@@ -51,24 +53,19 @@ pub fn is_command_available() -> bool {
 }
 
 pub fn list_tasks() -> Result<Vec<Task>, Report<KeeperError>> {
-    parse_composer_json().map(|composer_json| {
-        composer_json
-            .scripts
-            .map(|scripts| {
-                scripts
-                    .iter()
-                    .filter(|(name, _)| !EVENTS.contains(&name.as_str()))
-                    .map(|(name, command)| {
-                        let mut desc = command.to_string();
-                        if desc.starts_with('"') {
-                            desc = desc[1..desc.len() - 1].to_string();
-                        }
-                        task!(name, "composer", desc)
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| vec![])
-    })
+    parse_composer_json().map(|composer_json| parse_tasks(&composer_json.scripts.unwrap_or_default()))
+}
+
+fn parse_tasks(scripts: &BTreeMap<String, Value>) -> Vec<Task> {
+    scripts
+        .iter()
+        .filter(|(name, _)| !EVENTS.contains(&name.as_str()))
+        .map(|(name, command)| {
+            // an array of commands is displayed as JSON
+            let desc = command.as_str().map(str::to_owned).unwrap_or_else(|| command.to_string());
+            task!(name, "composer", desc)
+        })
+        .collect()
 }
 
 pub fn run_task(
@@ -99,10 +96,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_string_trim() {
-        let s = "\"foo\"";
-        let trim = s[1..s.len() - 1].to_string();
-        println!("{}", trim);
+    fn test_parse_tasks() {
+        let json = r#"{
+            "class": "MyVendor\\MyClass::run",
+            "multi": ["curl --version", "@test"],
+            "one": "php -r \"echo 1;\"",
+            "post-install-cmd": "echo hidden",
+            "quoted": "\"./my bin/run\" --all",
+            "test": "phpunit"
+        }"#;
+        let tasks: Vec<(String, String)> = parse_tasks(&serde_json::from_str(json).unwrap())
+            .into_iter()
+            .map(|task| (task.name, task.description))
+            .collect();
+        let expected = [
+            ("class", r"MyVendor\MyClass::run"),
+            ("multi", r#"["curl --version","@test"]"#),
+            ("one", r#"php -r "echo 1;""#),
+            ("quoted", r#""./my bin/run" --all"#),
+            ("test", "phpunit"),
+        ];
+        assert_eq!(tasks, expected.map(|(name, desc)| (name.to_owned(), desc.to_owned())));
     }
 
     #[test]
@@ -112,13 +126,6 @@ mod tests {
             ["--no-interaction", "run-script", "test", "--", "--filter=Foo", "x"]
         );
         assert_eq!(build_args("test", &[], &[]), ["run-script", "test"]);
-    }
-
-    #[test]
-    fn test_parse() {
-        if let Ok(tasks) = list_tasks() {
-            println!("{:?}", tasks);
-        }
     }
 
     #[test]

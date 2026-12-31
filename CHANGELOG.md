@@ -104,6 +104,7 @@
   They can still be executed by name
 - Composer: list and run scripts such as `pre-commit` and `post-deploy`. Only those of Composer's events are hidden, such as
   `post-install-cmd`, instead of all names with `pre-` or `post-`
+- Composer: display commands of scripts without JSON escapes, such as `php -r "echo 1;"` instead of `php -r \"echo 1;\"`
 - Composer: pass options to scripts, such as `tk test --filter=Foo`, by `composer run-script test -- --filter=Foo`. Composer
   took them as its own, and failed with `The "--filter" option does not exist`
 - xtask for Rust and Go: options are no longer listed as tasks, such as `-h,` and `-V,` from the usage of clap. If the usage has

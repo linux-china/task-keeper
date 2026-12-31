@@ -175,6 +175,17 @@ fn test_composer_event_scripts() {
     }
 }
 
+/// Descriptions are the commands, not their JSON strings
+#[test]
+fn test_composer_script_descriptions() {
+    let dir = create_project(&[], &["composer"]);
+    let composer_json = r#"{"scripts": {"class": "MyVendor\\MyClass::run", "one": "php -r \"echo 1;\""}}"#;
+    std::fs::write(dir.path().join("composer.json"), composer_json).unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    assert!(stdout.contains("-- class : MyVendor\\MyClass::run\n"), "{stdout}");
+    assert!(stdout.contains("-- one : php -r \"echo 1;\"\n"), "{stdout}");
+}
+
 #[test]
 fn test_composer_script_args() {
     let dir = create_project(&[], &["composer"]);
