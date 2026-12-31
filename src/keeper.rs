@@ -213,7 +213,7 @@ pub fn run_runner_task(
     verbose: bool,
 ) -> Result<(), Report<KeeperError>> {
     let result = runners::run_task(runner, task_name, task_args, global_args, verbose);
-    send_notification(&result, task_name, task_args);
+    send_notification(&result, task_name, &[task_args, global_args].concat());
     result?.ensure_success(task_name)
 }
 

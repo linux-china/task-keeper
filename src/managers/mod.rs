@@ -443,7 +443,7 @@ pub fn run_task(
     // `tk test -run Foo` and `tk build -- --release`: both are arguments of the task's command
     let args = [task_args, global_args].concat();
     let result = task(task_name, &args, verbose);
-    send_notification(&result, task_name, task_args);
+    send_notification(&result, task_name, &args);
     result?.ensure_success(task_name)
 }
 

@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 type Received = Arc<Mutex<Vec<String>>>;
 
@@ -358,6 +359,35 @@ fn test_nats_messages() {
         let (address, received) = start_server(handle_nats);
         let output = run_tk(&args, &[("NATS_URL", &address)]);
         assert_eq!(*received.lock().unwrap(), messages, "{:?} {:?}", args, output);
+    }
+}
+
+/// Arguments after `--` are used by the task too, such as `tk build -- --release`
+#[test]
+fn test_all_arguments_are_sent() {
+    for (args, command_args) in [
+        (vec!["js", "-", "Y=1", "--", "X=2"], vec!["Y=1", "X=2"]),
+        (vec!["js", "--", "X=2"], vec!["X=2"]),
+        (vec!["js", "--name", "x"], vec!["--name", "x"]),
+        (vec!["js"], vec![]),
+        // of a package manager
+        (vec!["-r", "dart", "deps", "-", "Y=1", "--", "X=2"], vec!["Y=1", "X=2"]),
+        (vec!["-r", "dart", "deps", "--", "--json"], vec!["--json"]),
+        // passwords are replaced in all of them
+        (vec!["js", "--", "postgres://u:s3cret@h/db"], vec!["postgres://u:***@h/db"]),
+    ] {
+        let (address, received) = start_server(handle_nats_json);
+        let output = run_tk(&args, &[("NATS_URL", &address), ("EXIT_CODE", "0")]);
+        assert!(output.status.success(), "{:?}: {:?}", args, output);
+        // tk may exit before the server has read the message
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while received.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 1, "{:?}: {:?}", args, output);
+        let message: serde_json::Value = serde_json::from_str(&received[0]).unwrap();
+        assert_eq!(message["command_args"], serde_json::json!(command_args), "{:?}", args);
     }
 }
 

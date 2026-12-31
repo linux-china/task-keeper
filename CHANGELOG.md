@@ -242,6 +242,7 @@
   default, instead of sending nothing. The new field `truncated` is `true` in this case. Outputs saved on S3 are still complete
 - Notification: fix passwords leaked to NATS and S3: passwords of URLs in task names, arguments and outputs are replaced with
   `***`, such as `postgres://user:***@host/db`. The output in the terminal is not changed
+- Notification: `command_args` includes arguments after `--` too, such as `--release` of `tk build -- --release`, which were missing
 - Notification: empty `TK_TASK_ID` is the same as unset
 - Fix outputs of uvs `chain` printed twice by `--verbose` with `TK_TASK_ID`
 - uvs: support numbers and booleans in `env` of `[tool.rye.scripts]`, such as `env = { PORT = 8000 }`, instead of ignoring them.
