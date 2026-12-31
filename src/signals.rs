@@ -29,6 +29,11 @@ pub fn install_handlers() {
 /// Install Ctrl+C handler like cargo/just: while a task process is running, tk ignores Ctrl+C,
 /// because the process receives the same signal from terminal. Otherwise tk exits immediately with 130.
 fn install_ctrlc_handler() {
+    // SIGINT is ignored by `tk start &` of a script, and tasks inherit it only if there is no handler
+    #[cfg(unix)]
+    if is_ignored(SIGINT) {
+        return;
+    }
     let _ = ctrlc::set_handler(|| {
         if RUNNING_CHILDREN.load(Ordering::SeqCst) == 0 {
             std::process::exit(128 + SIGINT);
@@ -40,6 +45,15 @@ fn install_ctrlc_handler() {
     #[cfg(unix)]
     unsafe {
         let _ = signal_hook_registry::register(SIGINT, || INTERRUPTED_BY.store(SIGINT, Ordering::SeqCst));
+    }
+}
+
+/// Check whether the signal is ignored by the parent process of tk. It should be called before a handler is installed.
+#[cfg(unix)]
+fn is_ignored(signal: i32) -> bool {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -116,7 +130,7 @@ impl Drop for RunningChildGuard {
 
 #[cfg(unix)]
 mod forwarding {
-    use super::{INTERRUPTED_BY, RUNNING_CHILDREN};
+    use super::{is_ignored, INTERRUPTED_BY, RUNNING_CHILDREN};
     use std::io::{self, Read};
     use std::os::fd::AsRawFd;
     use std::path::Path;
@@ -180,13 +194,6 @@ mod forwarding {
             unsafe {
                 let _ = signal_hook_registry::register(signal, handler);
             }
-        }
-    }
-
-    fn is_ignored(signal: i32) -> bool {
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(signal, std::ptr::null(), &mut action) == 0 && action.sa_sigaction == libc::SIG_IGN
         }
     }
 

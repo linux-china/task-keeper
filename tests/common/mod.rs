@@ -13,6 +13,19 @@ pub const SERVER: &str = "trap 'sleep 0.3; exit 0' INT; touch started; while :; 
 /// Message of tk if Ctrl+C is pressed before all tasks are executed
 pub const INTERRUPTED: &str = "[tk] interrupted, and the remaining tasks are not executed\n";
 
+/// Don't ignore signals that are ignored by the tests, which may be run by `cargo test &` of a script or `nohup`:
+/// tk and its tasks would ignore them too.
+pub fn restore_signals(command: &mut Command) -> &mut Command {
+    unsafe {
+        command.pre_exec(|| {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Run tk, and press Ctrl+C once the file `started` is created in the directory: the terminal sends SIGINT to tk and
 /// its task, which are in the same process group.
 pub fn interrupt(dir: &Path, command: &mut Command) -> Output {
@@ -23,7 +36,7 @@ pub fn interrupt(dir: &Path, command: &mut Command) -> Output {
 /// or only to tk.
 pub fn stop(dir: &Path, command: &mut Command, signal: &str, to_group: bool) -> Output {
     let mut child =
-        command.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        restore_signals(command).process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     // tk may exit before that if the test is wrong
     while child.try_wait().unwrap().is_none() && !dir.join("started").exists() && Instant::now() < deadline {

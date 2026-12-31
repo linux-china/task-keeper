@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::interrupt;
+use common::{interrupt, restore_signals};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -51,7 +51,7 @@ fn executed(dir: &Path) -> Vec<String> {
 
 /// Run tk, and return its exit code, the executed commands and stderr.
 fn run_tk(dir: &Path, args: &[&str]) -> (i32, Vec<String>, String) {
-    let output = tk(dir, args).output().unwrap();
+    let output = restore_signals(&mut tk(dir, args)).output().unwrap();
     (output.status.code().unwrap(), executed(dir), String::from_utf8(output.stderr).unwrap())
 }
 

@@ -215,6 +215,8 @@
   waits for it to clean up. The task was still running after `tk` was terminated, and `docker stop` waited until it timed out.
   Commands of shells get the signal too, such as `node server.js` of `cd web && node server.js` or of a script of npm, and the
   remaining tasks are not executed. It's not available on Windows
+- Fix tasks stopped by Ctrl+C if SIGINT is ignored, such as those of `tk start &` in a script. They are finished now, the same as
+  `make start &`, and so are the remaining tasks
 - Commands to list tasks, such as `cargo xtask --help` and `rake -AT`, are executed at the same time, instead of one by one.
   They are executed before any task, so please use `tk -r make hello` to skip those of other runners
 - **Breaking**: the exit code of `tk --doctor` is 1 if there is any problem, so it can be used in CI

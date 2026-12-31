@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{stop, INTERRUPTED};
+use common::{interrupt, stop, INTERRUPTED};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -155,6 +155,28 @@ fn test_nohup() {
     std::fs::write(dir.join("Procfile"), procfile).unwrap();
     let output = command.output().unwrap();
     assert!(output.status.success() && dir.join("executed").exists(), "{output:?}");
+}
+
+/// Scripts ignore SIGINT for commands in the background, such as `tk start &`. Ctrl+C is sent to all processes in the
+/// process group of the script, but it shouldn't stop them.
+#[test]
+fn test_ignored_ctrl_c() {
+    let ignore = "trap '' INT; exec \"$0\" \"$@\"";
+    // output is intercepted if `TK_TASK_ID` is set
+    for (args, task_id) in [(&["wait", "after"][..], ""), (&["wait", "after"], "1"), (&["--", "sh", "wait.sh"], "")] {
+        let project = create_project();
+        let dir = project.path();
+        std::fs::write(dir.join("wait.sh"), "touch started\nsleep 0.5\ntouch finished\n").unwrap();
+        std::fs::write(dir.join("Procfile"), "wait: sh ./wait.sh\nafter: touch executed\n").unwrap();
+        let mut command = Command::new("sh");
+        configure(&mut command, dir);
+        command.args(["-c", ignore, env!("CARGO_BIN_EXE_tk")]).args(args).env("TK_TASK_ID", task_id);
+        let output = interrupt(dir, &mut command);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        assert!(dir.join("finished").exists(), "{args:?}: {output:?}");
+        // the remaining tasks are executed too
+        assert_eq!(dir.join("executed").exists(), args.contains(&"after"), "{args:?}: {output:?}");
+    }
 }
 
 /// Usage of `task.sh`, which is executed to list tasks
