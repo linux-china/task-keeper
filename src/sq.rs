@@ -62,9 +62,8 @@ fn main() {
         Some(("completion", completion_matches)) => {
             complete_shell(completion_matches);
         }
-        _ => {
-            println!("Unknown command");
-        }
+        // clap exits if the sub command is missing or unknown
+        _ => unreachable!("sub command is required"),
     }
 }
 
@@ -433,6 +432,9 @@ pub fn build_sq_app() -> Command {
     Command::new("sq")
         .version(VERSION)
         .about("Command-line snippets keeper")
+        // display help without arguments, and exit with 2 as other usage errors
+        .subcommand_required(true)
+        .arg_required_else_help(true)
         .subcommand(Command::new("list").about("List cli snippets"))
         .subcommand(
             Command::new("add").about("Add a new snippet").arg(
