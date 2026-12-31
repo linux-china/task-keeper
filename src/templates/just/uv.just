@@ -5,4 +5,4 @@ upgrade:
   uv lock --upgrade
 
 setup:
-  uv add --dev pip3 setuptools
+  uv add --dev pip setuptools
