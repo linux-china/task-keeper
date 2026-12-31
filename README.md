@@ -83,7 +83,9 @@ Too many differences, I want to save my brain and keyboard, and you know MacBook
   (rust-analyzer) and `cppbuild` (C/C++) tasks are supported. Other types are not listed, and refused if they are executed by
   name. Tasks in `dependsOn` are executed first, in parallel unless `dependsOrder` is `sequence`. Tasks with `hide` are
   not listed, but they can be executed by name. Shell tasks are run by `sh`, or `cmd` on Windows, unless `options.shell` is
-  given. As in VS Code, `args` of the shell should contain `-c`, such as `{"executable": "bash", "args": ["-c"]}`
+  given. As in VS Code, `args` of the shell should contain `-c`, such as `{"executable": "bash", "args": ["-c"]}`.
+  `command` of `process` tasks is a program, whose path may contain spaces. If there is no such program, it's taken as a
+  command line, such as `cargo build`, which VS Code doesn't support
 * zed Tasks: https://zed.dev/docs/tasks . They are run by `sh`, or `cmd` on Windows, unless `shell` is given, such as
   `{"program": "bash"}`
 * poe: batteries included task runner that works well with pyproject.toml https://github.com/nat-n/poethepoet .

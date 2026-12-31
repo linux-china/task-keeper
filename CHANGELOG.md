@@ -50,6 +50,8 @@
   and tasks without `type` are supported
 - VS Code tasks: `type` is optional, `command` and `args` can be objects with `value` and `quoting`, and an invalid task no
   longer hides the others
+- VS Code tasks: fix `process` tasks whose path contains spaces, such as `"command": "/opt/my app/run"`. It was split into
+  `/opt/my` and `app/run`. Command lines, such as `"command": "cargo build"`, are still supported if there is no such program
 - VS Code tasks: support `options` of all tasks at the top level of `tasks.json`, such as `cwd` and `env`, instead of ignoring
   them. As in VS Code, they are not used by `npm` tasks, and global `env` is ignored if the task has its own
 - VS Code and Zed tasks: support the shell of a task, such as `"options": {"shell": {"executable": "bash", "args": ["-c"]}}`

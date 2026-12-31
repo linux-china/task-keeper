@@ -338,6 +338,72 @@ fn test_shell() {
     assert!(stderr(&output).contains("tk-no-such-shell"), "{output:?}");
 }
 
+/// VS Code takes `command` of a process as a single program.
+#[test]
+fn test_process_with_spaces_in_path() {
+    let project = create_project(serde_json::json!([
+        {"label": "process", "type": "process", "command": "${workspaceFolder}/my app/run", "args": ["a b"]},
+        {"label": "default type", "command": "./my app/run"},
+        {"label": "cppbuild", "type": "cppbuild", "command": "${workspaceFolder}/my app/run", "args": ["-g"]},
+        {"label": "relative", "type": "process", "command": "../my app/run", "options": {"cwd": "fake"}},
+        {"label": "quote", "type": "process", "command": "./it's my app/run"},
+        {"label": "in PATH", "type": "process", "command": "my tool"},
+        {"label": "npm", "type": "process", "command": "./my app/npm", "args": ["run", "build"]},
+        // the program doesn't exist until the dependency is executed
+        {"label": "built", "type": "process", "command": "./my out/run", "args": ["x"], "dependsOn": "build"},
+        {"label": "build", "type": "shell", "command": "cp -r 'my app' 'my out'"},
+        {"label": "not executable", "type": "process", "command": "./my app/data"},
+        // command lines are still supported, even if a file has the same name
+        {"label": "command line", "type": "process", "command": "echo hi", "args": ["a  b"]},
+        {"label": "quoted path", "type": "process", "command": "'./my app/run' x"},
+        {"label": "invalid", "type": "process", "command": "echo it's", "dependsOn": "build"}
+    ]));
+    let script = "#!/bin/sh\nprintf '%s' \"${0##*/}\"\nprintf '[%s]' \"$@\"\n";
+    for (path, mode) in [
+        ("my app/run", 0o755),
+        ("my app/npm", 0o755),
+        ("my app/data", 0o644),
+        ("it's my app/run", 0o755),
+        ("fake/my tool", 0o755),
+        ("echo hi", 0o755),
+    ] {
+        let path = project.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let run = |args: &[&str]| run(project.path(), args);
+    for (args, expected) in [
+        (&["process"][..], "run[a b]"),
+        (&["process", "--name", "c d"], "run[a b][--name][c d]"),
+        (&["default type"], "run[]"),
+        (&["cppbuild"], "run[-g]"),
+        (&["relative"], "run[]"),
+        (&["quote"], "run[]"),
+        (&["in PATH"], "my tool[]"),
+        (&["npm", "--watch"], "npm[run][build][--][--watch]"),
+        (&["command line", "-", "c"], "hi a  b c\n"),
+        (&["quoted path", "-", "y"], "run[x][y]"),
+    ] {
+        let output = run(args);
+        assert!(output.status.success(), "{:?} {:?}", args, output);
+        assert_eq!(task_output(&output), expected, "{:?}", args);
+    }
+
+    let output = run(&["not executable"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).ends_with("\"./my app/data\": Permission denied (os error 13)\n"), "{:?}", output);
+    // refused before the dependency is executed
+    let output = run(&["invalid"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("invalid command line: 'echo it's'"), "{:?}", output);
+    assert!(!project.path().join("my out").exists());
+
+    let output = run(&["built"]);
+    assert!(output.status.success(), "{:?}", output);
+    assert!(task_output(&output).ends_with("run[x]"), "{:?}", output);
+}
+
 #[test]
 fn test_hidden_task() {
     let project = create_project(serde_json::json!([

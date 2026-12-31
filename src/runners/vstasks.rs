@@ -1,6 +1,6 @@
 use crate::command_utils::{
-    append_args_for_shell, exit_code, place_args, print_line, run_command_by_custom_shell, run_command_with_env_vars,
-    split_command_line, CommandOutput, CustomShell, ShellKind, SigpipeIgnoredGuard,
+    append_args_for_shell, exit_code, find_program, place_args, print_line, run_command_by_custom_shell,
+    run_command_with_env_vars, split_command_line, CommandOutput, CustomShell, ShellKind, SigpipeIgnoredGuard,
 };
 use crate::common::{get_npm_command, parse_editor_tasks, parse_package_json, warn_once, PackageJson};
 use crate::common::text::{read_text, read_text_or};
@@ -768,7 +768,44 @@ struct TaskCommand {
 enum Program {
     /// command line, and the shell to run it instead of the default one
     Shell(String, Option<CustomShell>),
-    Process(Vec<String>),
+    Process(Process),
+}
+
+/// Program executed without shell
+#[derive(Debug)]
+struct Process {
+    /// `command` as a single program, whose path may contain spaces, such as `/opt/my app/run`
+    program: String,
+    /// `command` as a command line, such as `cargo build`, or `None` if it can only be a single program
+    command_line: Option<Vec<String>>,
+    args: Vec<String>,
+    /// arguments given by users of tk
+    extra_args: Vec<String>,
+}
+
+impl Process {
+    /// VS Code always takes `command` as a single program, but command lines are supported by tk too, so they are
+    /// split only if there is no such program. It's checked right before running, because the program may be built by
+    /// a dependency.
+    fn command_and_args(&self, working_dir: &str) -> Vec<String> {
+        let mut command_and_args = match &self.command_line {
+            Some(command_line) if !is_program(&self.program, working_dir) => command_line.clone(),
+            _ => vec![self.program.clone()],
+        };
+        command_and_args.extend(self.args.iter().cloned());
+        let extra_args: Vec<&str> = self.extra_args.iter().map(AsRef::as_ref).collect();
+        let extra_args = place_args(&command_and_args, &extra_args);
+        command_and_args.extend(extra_args.into_iter().map(str::to_owned));
+        command_and_args
+    }
+}
+
+/// Whether the whole `command` is a program in PATH, or a path of a file. The file may be not executable, so that
+/// the failure is reported with its path and the reason, instead of a part of the path.
+fn is_program(command: &str, working_dir: &str) -> bool {
+    let path = Path::new(command);
+    path.components().count() > 1 && Path::new(working_dir).join(path).is_file()
+        || find_program(command, &Some(working_dir.to_owned())).is_some()
 }
 
 impl TaskCommand {
@@ -833,19 +870,22 @@ impl TaskCommand {
             let command_line = build_shell_command_line(&shell, &resolve_string(&command)?, &command.value, &args);
             Program::Shell(command_line, shell.custom_shell())
         } else {
+            let program = resolve(&command.value)?;
             // variables are resolved after splitting, because their values may contain spaces
-            let mut command_and_args = if command.quoting.is_some() {
-                vec![command.value]
-            } else {
-                split_command_line(&command.value)
-                    .filter(|parts| !parts.is_empty())
-                    .ok_or_else(|| failed_to_run(format!("invalid command line: '{}'", command.value)))?
+            let command_line = split_command_line(&command.value)
+                .filter(|parts| command.quoting.is_none() && !parts.is_empty())
+                .map(|parts| parts.iter().map(|part| resolve(part)).collect::<Result<Vec<String>, _>>())
+                .transpose()?;
+            // such as an unclosed quote, which is valid in a path
+            if command_line.is_none() && command.quoting.is_none() && !is_program(&program, &working_dir) {
+                return Err(failed_to_run(format!("invalid command line: '{}'", command.value)));
             }
-            .iter()
-            .map(|part| resolve(part))
-            .collect::<Result<Vec<String>, _>>()?;
-            command_and_args.extend(args.into_iter().map(|arg| arg.value));
-            Program::Process(command_and_args)
+            Program::Process(Process {
+                program,
+                command_line,
+                args: args.into_iter().map(|arg| arg.value).collect(),
+                extra_args: vec![],
+            })
         };
         Ok(Some(TaskCommand {
             program,
@@ -861,9 +901,8 @@ impl TaskCommand {
                 let kind = shell.as_ref().map(CustomShell::kind).unwrap_or_default();
                 *command_line = append_args_for_shell(kind, command_line, args)?;
             }
-            Program::Process(command_and_args) => {
-                let args = place_args(command_and_args, args);
-                command_and_args.extend(args.into_iter().map(str::to_owned));
+            Program::Process(process) => {
+                process.extra_args.extend(args.iter().map(|arg| arg.to_string()));
             }
         }
         Ok(())
@@ -882,7 +921,8 @@ impl TaskCommand {
             Program::Shell(command_line, shell) => {
                 run_command_by_custom_shell(shell, command_line, &working_dir, &self.env_vars, verbose)
             }
-            Program::Process(command_and_args) => {
+            Program::Process(process) => {
+                let command_and_args = process.command_and_args(&self.working_dir);
                 let args: Vec<&str> = command_and_args[1..].iter().map(AsRef::as_ref).collect();
                 run_command_with_env_vars(&command_and_args[0], &args, &working_dir, &self.env_vars, verbose)
             }
