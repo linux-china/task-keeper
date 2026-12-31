@@ -42,7 +42,7 @@ fn matches_version(required: &str, version: &str) -> bool {
 pub fn find_installed(
     versions_dir: &Path,
     required: &str,
-    version_of: impl Fn(&str) -> Option<&str>,
+    version_of: impl Fn(&str) -> Option<String>,
 ) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(versions_dir) else {
         return vec![];
@@ -53,8 +53,8 @@ pub fn find_installed(
             let name = entry.file_name().into_string().ok()?;
             let version = version_of(&name)?;
             // `is_dir` is false for broken links as well
-            if (matches_version(required, version) || required == name) && entry.path().is_dir() {
-                Some((sort_key(version), name))
+            if (matches_version(required, &version) || required == name) && entry.path().is_dir() {
+                Some((sort_key(&version), name))
             } else {
                 None
             }
@@ -183,7 +183,7 @@ mod tests {
         }
         std::fs::write(dir.path().join("17.0.99-tem"), "").unwrap();
         let find = |required: &str| {
-            find_installed(dir.path(), required, |name| name.split('-').next())
+            find_installed(dir.path(), required, |name| name.split('-').next().map(str::to_owned))
                 .into_iter()
                 .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
@@ -196,7 +196,7 @@ mod tests {
         for required in ["17.0.1", "1", "", "17.0.2-zulu"] {
             assert!(find(required).is_empty(), "{:?}", required);
         }
-        assert!(find_installed(&dir.path().join("none"), "17", |name| Some(name)).is_empty());
+        assert!(find_installed(&dir.path().join("none"), "17", |name| Some(name.to_owned())).is_empty());
     }
 
     #[test]

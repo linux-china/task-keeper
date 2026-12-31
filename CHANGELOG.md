@@ -166,6 +166,11 @@
 - Maven: support `<java.version>1.8</java.version>` in `pom.xml`, which was ignored, so the default JDK was used even if JDK 8 is
   installed. `maven.compiler.release` and `maven.compiler.source` are supported too if there is no `java.version`, so tasks may
   run with another installed JDK than before. Please use `.java-version` or `.sdkmanrc` to choose a different one
+- Set `GRAALVM_HOME` for all distributions of GraalVM in SDKMAN, such as `21.0.2-graalce`, `21.0.0.0-graal`, `23.1.13.1+1-nik` and
+  `23.1.0.0-mandrel`, instead of `-grl` only, which is not available anymore
+- Fix GraalVM used for a wrong Java version: `22` in `.java-version` matched `22.2.r17-grl`, which is Java 17, and `23` matched
+  `23.1.13.1+1-nik`, which is Java 21. They are used for `17` and `21` now, if no other JDK of the version is installed. The full
+  version of GraalVM, such as `22.2.r17`, is still supported, but not a part of it, such as `22.2`
 - requirements.txt: `pip` is not required if `uv` is installed and `.venv` exists, and `tk outdated` uses `uv` too in this case
 - Ant, Bun Shell, Amber and Markdown: pass global options, such as `tk hello -- --verbose`, instead of ignoring them
 - **Breaking**: `.env` files no longer override environment variables that are already set, so `PORT=9000 tk start` works if

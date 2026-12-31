@@ -1,11 +1,17 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use crate::managers::gradle::remove_comments;
 use crate::polyglot::PATH_SEPARATOR;
 use crate::polyglot::sdkman::read_sdkmanrc;
 use crate::polyglot::sdk::{
     describe_not_found, find_installed, find_mismatch, get_command_version, read_version_file, warn_not_found,
 };
+
+/// Vendors of GraalVM in SDKMAN: `21.0.2-graalce`
+const GRAALVM_VENDORS: [&str; 6] = ["graal", "graalce", "grl", "gln", "mandrel", "nik"];
+/// Vendors whose versions are those of GraalVM, not Java: `23.1.13.1+1-nik` is Java 21.
+/// `grl` and `gln` are not available in SDKMAN anymore, but may have been installed.
+const GRAALVM_VERSION_VENDORS: [&str; 4] = ["grl", "gln", "mandrel", "nik"];
 
 pub fn is_available() -> bool {
     env::current_dir()
@@ -105,13 +111,48 @@ pub fn find_sdk_home() -> Option<PathBuf> {
                 dir.join(".sdkman").join("candidates").join("java")
             })
             .filter(|dir| dir.exists()) {
-            // directory name is `<version>-<vendor>`
-            return find_installed(&java_candidates_home, java_version, |name| name.split('-').next())
-                .into_iter()
-                .next();
+            return find_sdkman_jdk(&java_candidates_home, java_version);
         }
     }
     None
+}
+
+/// The latest JDK of the version in `candidates/java` of SDKMAN, whose directories are `<version>-<vendor>`
+fn find_sdkman_jdk(candidates_home: &Path, required: &str) -> Option<PathBuf> {
+    let find = |version_of: &dyn Fn(&str) -> Option<String>| {
+        find_installed(candidates_home, required, version_of).into_iter().next()
+    };
+    let name_version = |name: &str| name.split('-').next().map(str::to_owned);
+    find(&|name| name_version(name).filter(|_| !is_vendor_of(name, &GRAALVM_VERSION_VENDORS)))
+        .or_else(|| find(&|name| get_java_version(candidates_home, name)))
+        // The version of GraalVM is allowed too, but only the full one, such as `22.2.r17`: `22` is Java 22
+        .or_else(|| find(&|name| name_version(name).filter(|version| version == required)))
+}
+
+/// Java version of a JDK installed by SDKMAN: `21.0.8` for `21.0.8-tem`, and `17.0.4` or `17` for `22.2.r17-grl`
+fn get_java_version(candidates_home: &Path, name: &str) -> Option<String> {
+    let version = name.split('-').next()?;
+    if !is_vendor_of(name, &GRAALVM_VERSION_VENDORS) {
+        return Some(version.to_owned());
+    }
+    let java_version = std::fs::read_to_string(candidates_home.join(name).join("release"))
+        .ok()
+        .and_then(|release| parse_java_version_of_release(&release))
+        // GraalVM of Java 8 doesn't have `JAVA_VERSION` in `release`
+        .or_else(|| Some(version.rsplit_once(".r")?.1.to_owned()));
+    Some(java_version.unwrap_or_else(|| version.to_owned()))
+}
+
+/// `17.0.4` for `JAVA_VERSION="17.0.4"` in the `release` file of a JDK
+fn parse_java_version_of_release(release: &str) -> Option<String> {
+    let version = release.lines().find_map(|line| line.strip_prefix("JAVA_VERSION="))?;
+    let version = strip_legacy_prefix(version.trim().trim_matches('"'));
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
+/// Whether the vendor in the directory name `<version>-<vendor>` is one of `vendors`
+fn is_vendor_of(name: &str, vendors: &[&str]) -> bool {
+    name.rsplit_once('-').is_some_and(|(_, vendor)| vendors.contains(&vendor))
 }
 
 /// Whether the version is only that of the toolchain of Gradle. It's the JDK to compile, and Gradle finds it by itself,
@@ -184,12 +225,15 @@ fn get_system_version() -> Option<String> {
     Some(strip_legacy_prefix(&version).to_owned())
 }
 
-fn reset_java_home(java_home_path: &PathBuf) {
+fn reset_java_home(java_home_path: &Path) {
     let java_home = java_home_path.to_string_lossy().to_string();
     unsafe {
         env::set_var("JAVA_HOME", &java_home);
     }
-    if java_home.contains("-grl") {
+    let is_graalvm = java_home_path
+        .file_name()
+        .is_some_and(|name| is_vendor_of(&name.to_string_lossy(), &GRAALVM_VENDORS));
+    if is_graalvm {
         unsafe {
             env::set_var("GRAALVM_HOME", &java_home);
         }
@@ -211,6 +255,70 @@ mod tests {
         init_env();
         println!("JAVA_HOME: {}", env::var("JAVA_HOME").unwrap());
         println!("PATH: {}", env::var("PATH").unwrap());
+    }
+
+    #[test]
+    fn test_find_sdkman_jdk() {
+        let dir = tempfile::tempdir().unwrap();
+        // `JAVA_VERSION` in `release` of real distributions, and `None` if it's missing
+        for (name, java_version) in [
+            ("17.0.12-graal", Some("17.0.12")),
+            ("19.3.6.r8-grl", None),
+            ("22.2.r17-grl", Some("17.0.4")),
+            ("23.0.14.1+1-nik", Some("17.0.21.1")),
+            ("23.1.0.0-mandrel", Some("21")),
+            ("24.0.0.0-mandrel", Some("22")),
+            ("24.0.2.0-oracle", Some("24.0.2")),
+            ("25.6.5.1-graalce", Some("25.0.5.1")),
+            ("25.0.5.1+2-tem", Some("25.0.5.1")),
+        ] {
+            let jdk = dir.path().join(name);
+            std::fs::create_dir(&jdk).unwrap();
+            let java_version = java_version.map_or(String::new(), |version| format!("JAVA_VERSION=\"{version}\"\n"));
+            std::fs::write(jdk.join("release"), format!("OS_NAME=\"Linux\"\n{java_version}")).unwrap();
+        }
+        // without `release`
+        std::fs::create_dir(dir.path().join("22.1.0.1.r11-gln")).unwrap();
+        std::fs::create_dir(dir.path().join("26.0.1.0-mandrel")).unwrap();
+        for (required, expected) in [
+            ("8", Some("19.3.6.r8-grl")),
+            ("11", Some("22.1.0.1.r11-gln")),
+            // the directory whose name is the Java version is preferred
+            ("17", Some("17.0.12-graal")),
+            ("17.0.21", Some("23.0.14.1+1-nik")),
+            ("17.0.4", Some("22.2.r17-grl")),
+            ("17.0.12", Some("17.0.12-graal")),
+            ("21", Some("23.1.0.0-mandrel")),
+            ("22", Some("24.0.0.0-mandrel")),
+            ("24", Some("24.0.2.0-oracle")),
+            ("25", Some("25.6.5.1-graalce")),
+            ("26", Some("26.0.1.0-mandrel")),
+            // versions of GraalVM
+            ("22.2.r17", Some("22.2.r17-grl")),
+            ("22.2.r17-grl", Some("22.2.r17-grl")),
+            ("23.0.14.1+1", Some("23.0.14.1+1-nik")),
+            ("19", None),
+            ("22.1", None),
+            ("22.2", None),
+            ("23", None),
+            ("23.1", None),
+        ] {
+            assert_eq!(find_sdkman_jdk(dir.path(), required), expected.map(|name| dir.path().join(name)), "{required}");
+        }
+    }
+
+    #[test]
+    fn test_parse_java_version_of_release() {
+        for (release, version) in [
+            ("IMPLEMENTOR=\"BellSoft\"\nJAVA_VERSION=\"21.0.13.1\"\nJAVA_VERSION_DATE=\"2026-11-17\"\n", Some("21.0.13.1")),
+            ("JAVA_VERSION=\"22\"\r\n", Some("22")),
+            ("JAVA_VERSION=\"1.8.0_392\"\n", Some("8.0_392")),
+            ("JAVA_VERSION=\"\"\n", None),
+            ("JAVA_VERSION_DATE=\"2026-11-17\"\nGRAALVM_VERSION=19.3.6\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_java_version_of_release(release).as_deref(), version, "{release}");
+        }
     }
 
     #[test]

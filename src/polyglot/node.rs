@@ -107,7 +107,7 @@ fn find_node_home(
     node_candidates_home: &Path,
     sub_dir: Option<&str>,
 ) -> Option<PathBuf> {
-    find_installed(node_candidates_home, node_version, |name| Some(strip_v(name)))
+    find_installed(node_candidates_home, node_version, |name| Some(strip_v(name).to_owned()))
         .into_iter()
         .map(|path| match sub_dir {
             Some(sub_dir) => path.join(sub_dir),

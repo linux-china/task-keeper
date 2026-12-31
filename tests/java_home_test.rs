@@ -18,21 +18,21 @@ fn write_jdk(java: &Path, version: &str) {
     write_script(java, &format!("echo 'openjdk version \"{version}\" 2025-07-15' >&2"));
 }
 
-/// A project with JDK 11 installed by SDKMAN, whose build tools print `JAVA_HOME`
+/// A project with JDK 11 installed by SDKMAN, whose build tools print `JAVA_HOME` and `GRAALVM_HOME`
 fn create_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (file, content) in files {
         std::fs::write(dir.path().join(file), content).unwrap();
     }
     for command in ["gradle", "mvn"] {
-        write_script(&dir.path().join("fake-bin").join(command), "echo \"JAVA_HOME=[$JAVA_HOME]\"");
+        write_script(&dir.path().join("fake-bin").join(command), "echo \"JAVA_HOME=[$JAVA_HOME] GRAALVM_HOME=[$GRAALVM_HOME]\"");
     }
     write_jdk(&dir.path().join(INSTALLED_JDK).join("bin/java"), "11.0.2");
     dir
 }
 
-/// Run `tk build`, and return `JAVA_HOME` of the build tool, relative to the project.
-fn get_java_home(dir: &Path, java_home: Option<&str>) -> String {
+/// Run `tk build`, and return its stdout and stderr.
+fn run_build(dir: &Path, java_home: Option<&str>) -> (String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
     command
         .arg("build")
@@ -41,6 +41,7 @@ fn get_java_home(dir: &Path, java_home: Option<&str>) -> String {
         // no other directories, which may have a real JDK
         .env("PATH", dir.join("fake-bin"))
         .env_remove("JAVA_HOME")
+        .env_remove("GRAALVM_HOME")
         .env_remove("TK_TASK_ID")
         .stdin(Stdio::null());
     match java_home {
@@ -51,10 +52,21 @@ fn get_java_home(dir: &Path, java_home: Option<&str>) -> String {
     let output = command.output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{stdout}");
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), "", "{stdout}");
-    let (_, java_home) = stdout.split_once("JAVA_HOME=[").expect(&stdout);
-    let (java_home, _) = java_home.split_once(']').unwrap();
-    java_home.strip_prefix(&format!("{}/", dir.display())).unwrap_or(java_home).to_owned()
+    (stdout, String::from_utf8(output.stderr).unwrap())
+}
+
+/// Value of the variable printed by the build tool, relative to the project
+fn get_variable(dir: &Path, stdout: &str, name: &str) -> String {
+    let (_, value) = stdout.split_once(&format!("{name}=[")).expect(stdout);
+    let (value, _) = value.split_once(']').unwrap();
+    value.strip_prefix(&format!("{}/", dir.display())).unwrap_or(value).to_owned()
+}
+
+/// Run `tk build`, and return `JAVA_HOME` of the build tool, relative to the project.
+fn get_java_home(dir: &Path, java_home: Option<&str>) -> String {
+    let (stdout, stderr) = run_build(dir, java_home);
+    assert_eq!(stderr, "", "{stdout}");
+    get_variable(dir, &stdout, "JAVA_HOME")
 }
 
 /// The toolchain is for compiling, and the JDK for it may be too old to run Gradle.
@@ -125,5 +137,82 @@ fn test_required_jdk_overrides_default_jdk() {
         let dir = create_project(files);
         write_jdk(&dir.path().join("jdk21/bin/java"), "21.0.8");
         assert_eq!(get_java_home(dir.path(), Some("jdk21")), INSTALLED_JDK, "{files:?}");
+    }
+}
+
+/// Gradle and Maven plugins of GraalVM find `native-image` in `GRAALVM_HOME`.
+#[test]
+fn test_graalvm_home() {
+    for (name, is_graalvm) in [
+        ("21.0.2-graalce", true),
+        ("21.0.0.0-graal", true),
+        ("22.2.r17-grl", true),
+        ("23.1.13.1+1-nik", true),
+        ("23.1.0.0-mandrel", true),
+        ("21.0.8-tem", false),
+    ] {
+        for file in [".java-version", ".sdkmanrc"] {
+            let content = if file == ".sdkmanrc" { format!("java={name}") } else { name.to_owned() };
+            let dir = create_project(&[(file, &content), TOOLCHAIN]);
+            let jdk = format!(".sdkman/candidates/java/{name}");
+            std::fs::create_dir_all(dir.path().join(&jdk)).unwrap();
+            let (stdout, stderr) = run_build(dir.path(), None);
+            assert_eq!(stderr, "", "{file} {name}");
+            assert_eq!(get_variable(dir.path(), &stdout, "JAVA_HOME"), jdk, "{file}");
+            let graalvm_home = if is_graalvm { &jdk } else { "" };
+            assert_eq!(get_variable(dir.path(), &stdout, "GRAALVM_HOME"), graalvm_home, "{file} {name}");
+        }
+    }
+    // the vendor is only in the name of the directory
+    let dir = create_project(&[(".java-version", "11"), TOOLCHAIN]);
+    let home = dir.path().join("my-grl");
+    std::fs::create_dir(&home).unwrap();
+    for entry in [".java-version", TOOLCHAIN.0, "fake-bin", ".sdkman"] {
+        std::fs::rename(dir.path().join(entry), home.join(entry)).unwrap();
+    }
+    let (stdout, _) = run_build(&home, None);
+    assert_eq!(get_variable(&home, &stdout, "JAVA_HOME"), INSTALLED_JDK);
+    assert_eq!(get_variable(&home, &stdout, "GRAALVM_HOME"), "");
+}
+
+/// The version in the directory name is that of GraalVM, and the names and Java versions are those of real distributions.
+#[test]
+fn test_java_version_of_graalvm() {
+    let graalvm = [
+        ("22.2.r17-grl", "17.0.4"),
+        ("23.1.13.1+1-nik", "21.0.13.1"),
+        ("24.0.0.0-mandrel", "22"),
+    ];
+    for (required, name) in [
+        ("17", "22.2.r17-grl"),
+        ("17.0.4", "22.2.r17-grl"),
+        ("21", "23.1.13.1+1-nik"),
+        ("22", "24.0.0.0-mandrel"),
+        // versions of GraalVM
+        ("22.2.r17", "22.2.r17-grl"),
+        ("22.2.r17-grl", "22.2.r17-grl"),
+        ("23.1.13.1+1", "23.1.13.1+1-nik"),
+        // not installed
+        ("22.2", ""),
+        ("23", ""),
+        ("24", ""),
+    ] {
+        let dir = create_project(&[(".java-version", required), TOOLCHAIN]);
+        write_jdk(&dir.path().join("jdk25/bin/java"), "25.0.5.1");
+        for (name, java_version) in graalvm {
+            let jdk = dir.path().join(".sdkman/candidates/java").join(name);
+            std::fs::create_dir(&jdk).unwrap();
+            std::fs::write(jdk.join("release"), format!("JAVA_VERSION=\"{java_version}\"\n")).unwrap();
+        }
+        let (stdout, stderr) = run_build(dir.path(), Some("jdk25"));
+        let java_home = get_variable(dir.path(), &stdout, "JAVA_HOME");
+        if name.is_empty() {
+            assert_eq!(java_home, "jdk25", "{required}");
+            let warning = format!("JDK {required} not found, using 25.0.5.1 instead");
+            assert!(stderr.contains(&warning), "{required}: {stderr}");
+        } else {
+            assert_eq!(java_home, format!(".sdkman/candidates/java/{name}"), "{required}");
+            assert_eq!(stderr, "", "{required}");
+        }
     }
 }

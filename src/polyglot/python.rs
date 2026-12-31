@@ -39,7 +39,7 @@ pub fn find_sdk_home() -> Option<PathBuf> {
         if python_home.exists() {
             return Some(python_home);
         }
-        return find_installed(&pyenv_versions_dir, &python_version, |name| Some(name))
+        return find_installed(&pyenv_versions_dir, &python_version, |name| Some(name.to_owned()))
             .into_iter()
             .next();
     }
@@ -47,8 +47,8 @@ pub fn find_sdk_home() -> Option<PathBuf> {
 }
 
 /// Version in a directory name of uv: `3.13.2` for `cpython-3.13.2-linux-x86_64-gnu`
-fn uv_version(name: &str) -> Option<&str> {
-    name.strip_prefix("cpython-")?.split('-').next()
+fn uv_version(name: &str) -> Option<String> {
+    name.strip_prefix("cpython-")?.split('-').next().map(str::to_owned)
 }
 
 /// uv's managed Python install directory: `%APPDATA%\uv\python` on Windows, `~/.local/share/uv/python` elsewhere
@@ -116,7 +116,7 @@ mod tests {
         }
         let find = |required: &str| {
             let path = find_installed(dir.path(), required, uv_version).into_iter().next()?;
-            uv_version(path.file_name()?.to_str()?).map(str::to_owned)
+            uv_version(path.file_name()?.to_str()?)
         };
         assert_eq!(find("3.11").as_deref(), Some("3.11.10"));
         assert_eq!(find("3.11.1"), None);

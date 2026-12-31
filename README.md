@@ -492,9 +492,12 @@ If the version is not found, and the default one in `PATH` doesn't match either,
 `.java-version` is used for version management, and values as following:
 
 * 17: OpenJDK distributed by https://adoptium.net/
-* 22.2.r17-grl: GraalVM
+* 21.0.2-graalce: GraalVM, and `GRAALVM_HOME` is set too
 
 Task Keeper will try to find Java from `$HOME/.jbang/cache/jdks` or `$HOME/.sdkman/candidates/java/`.
+
+Some distributions of GraalVM are named by the version of GraalVM: `23.1.13.1+1-nik` is Java 21, so it's used for `21`, not `23`,
+if no other JDK 21 is installed by SDKMAN.
 
 Without `.java-version` and `.sdkmanrc`, `<java.version>`, `<maven.compiler.release>` or `<maven.compiler.source>` in
 `pom.xml` is used, and `1.8` is Java 8. The toolchain in `build.gradle` or `build.gradle.kts` is the JDK to compile, not to run
