@@ -195,6 +195,21 @@ fn test_makefile() {
     }
 }
 
+/// Descriptions are from `mmake help` if the file can't be parsed by tk
+#[test]
+fn test_descriptions_of_mmake() {
+    let dir = tempfile::tempdir().unwrap();
+    // not valid UTF-8
+    std::fs::write(dir.path().join("Makefile"), b"# caf\xe9\n\n# Start the dev server.\nstart:\n\t@echo start\n").unwrap();
+    std::fs::create_dir(dir.path().join("fake-bin")).unwrap();
+    let path = dir.path().join("fake-bin/mmake");
+    let script = "#!/bin/sh\n[ \"$*\" = help ] && printf '\\n  start                  Start the dev server.\\n\\n'\n";
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_, stdout) = run_tk(dir.path(), &["--list"]);
+    assert!(stdout.contains("-- start : Start the dev server.\n"), "{stdout}");
+}
+
 /// Make fails instead of using the next file, so tasks of `Makefile` can't be executed
 #[test]
 fn test_broken_link_of_makefile() {

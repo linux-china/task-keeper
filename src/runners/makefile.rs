@@ -81,20 +81,22 @@ fn is_invalid_makefile(stderr: &str) -> bool {
 }
 
 fn list_tasks_by_mmake() -> Result<Vec<Task>, Report<KeeperError>> {
-    let makefile_meta_text = capture_task_list("mmake", &["help"])?;
+    Ok(parse_mmake_help(&capture_task_list("mmake", &["help"])?))
+}
+
+/// Parse the output of `mmake help`, such as `  start             Start the dev server.`
+fn parse_mmake_help(text: &str) -> Vec<Task> {
     let re = Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*.*").unwrap();
-    let tasks: Vec<Task> = BufReader::new(makefile_meta_text.as_bytes())
-        .lines()
-        .filter(|line| line.is_ok() && re.is_match(line.as_ref().unwrap().trim()))
-        .map(|line| line.unwrap().trim().to_owned())
+    text.lines()
+        .map(str::trim)
+        .filter(|line| re.is_match(line))
         .map(|line| {
-            let mut parts = line.split_whitespace();
-            let task_name = parts.next().unwrap();
-            let description = parts.next().unwrap_or("");
-            task!(task_name, "make", description)
+            // descriptions are aligned by many spaces, and a single one is in the targets of a rule, such as `one two:`
+            let (targets, description) = line.split_once("  ").unwrap_or((line, ""));
+            let task_name = targets.split_whitespace().next().unwrap_or(targets);
+            task!(task_name, "make", description.trim_start())
         })
-        .collect();
-    Ok(tasks)
+        .collect()
 }
 
 pub fn run_task(
@@ -149,10 +151,29 @@ mod tests {
     }
 
     #[test]
-    fn test_list_tasks_by_mmake() {
-        if let Ok(tasks) = list_tasks_by_mmake() {
-            println!("{:?}", tasks);
-        }
+    fn test_parse_mmake_help() {
+        // the output of mmake 1.4.0
+        let text = "
+  $(BIN)                                           Variable target
+  %.o                                                indented comment
+  a-very-long-target-name_x.y                      中文 描述
+  empty                                            
+  hello                                            Say \"hi\"  to   all: now
+  one two                                          Two targets
+  start                                            Start the dev server. (default)
+
+";
+        let tasks = parse_mmake_help(text);
+        let tasks: Vec<_> = tasks.iter().map(|task| (task.name.as_str(), task.description.as_str())).collect();
+        let expected = [
+            ("a-very-long-target-name_x.y", "中文 描述"),
+            ("empty", ""),
+            ("hello", "Say \"hi\"  to   all: now"),
+            ("one", "Two targets"),
+            ("start", "Start the dev server. (default)"),
+        ];
+        assert_eq!(tasks, expected);
+        assert!(parse_mmake_help("\n\n").is_empty());
     }
 
     #[test]

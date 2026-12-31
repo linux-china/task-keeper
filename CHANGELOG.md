@@ -92,6 +92,7 @@
   `CMakeLists.txt, conanfile.txt` for CMake. So were those of argc, Amber, Grunt and bld
 - make: detect `GNUmakefile` and `makefile`, and list tasks of the file used by make if there are several ones, instead of
   those of `Makefile`, which failed with `No rule to make target`
+- make: display the whole description of mmake, such as `Start the dev server.`, instead of the first word
 - jake: run tasks with parameters, such as `tk greet - Bob` or `tk 'greet[Bob]'` for `jake greet[Bob]`, instead of
   `no tasks found`. The name was `greet[name]` with the parameters, which are displayed in the description now
 - jake: run tasks if the environment variable `CI` is set, or on Windows. Jake prints colors in this case, which were part of
