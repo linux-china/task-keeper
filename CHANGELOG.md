@@ -224,6 +224,8 @@
   `npm` or `composer`. `pnpm`, `yarn` or `bun` is reported instead of `npm` if the project uses it
 - `tk --doctor`: accept JDK and Node.js in `PATH` or `JAVA_HOME` if the version matches, as for running tasks. Newer JDKs are
   fine for `pom.xml` and `build.gradle`, and the message tells which file requires the version
+- `tk --doctor`: check the Python version of `.python-version` too. It reported no problems, but running tasks warned that the
+  version is not found. Projects with `venv` or `.venv` are not checked, because its Python is used
 - Notification: `tk` exits if S3 or NATS doesn't respond in 30 seconds, instead of waiting forever
 - Notification: `tk` no longer waits for background processes started by the task. Please redirect their output to a file
   if they should run after `tk` exits

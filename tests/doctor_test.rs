@@ -76,7 +76,9 @@ fn install(dir: &Path, program: &str, output: &str) {
 /// Run `tk --doctor`, and return the exit code and the reported problems.
 fn diagnose(dir: &Path) -> (i32, Vec<String>) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tk"));
-    for name in ["JAVA_HOME", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "XDG_DATA_HOME", "TK_TASK_ID"] {
+    for name in
+        ["JAVA_HOME", "NVM_DIR", "VOLTA_HOME", "FNM_DIR", "UV_PYTHON_INSTALL_DIR", "XDG_DATA_HOME", "TK_TASK_ID"]
+    {
         command.env_remove(name);
     }
     let output = command
@@ -199,5 +201,42 @@ fn test_node() {
         }
         let expected: Vec<String> = problem.into_iter().map(str::to_owned).collect();
         assert_eq!(diagnose(dir.path()), (expected.len() as i32, expected), "{node:?}");
+    }
+}
+
+#[test]
+fn test_python() {
+    for (required, python, problem) in [
+        ("3.13", Some("3.13.2"), None),
+        ("3.5.1", Some("3.12.3"), Some("Python 3.5.1 not found, using 3.12.3 instead (required by .python-version)")),
+        ("3.5.1", None, Some("Python 3.5.1 not found (required by .python-version)")),
+        // the one in PATH is required
+        ("system", None, None),
+    ] {
+        let dir = create_project(&[(".python-version", required)]);
+        if let Some(version) = python {
+            install(dir.path(), "python3", &format!("Python {version}"));
+        }
+        let expected: Vec<String> = problem.into_iter().map(str::to_owned).collect();
+        assert_eq!(diagnose(dir.path()), (expected.len() as i32, expected), "{required} {python:?}");
+    }
+}
+
+/// Python of uv, pyenv and the virtual environment is used, even if the one in PATH doesn't match
+#[test]
+fn test_installed_python_is_found() {
+    for python_home in [
+        ".local/share/uv/python/cpython-3.13.2-linux-x86_64-gnu",
+        ".pyenv/versions/3.13.2",
+        // name of a virtualenv of pyenv
+        ".pyenv/versions/3.13",
+        "venv",
+        ".venv",
+    ] {
+        let dir = create_project(&[(".python-version", "3.13")]);
+        install(dir.path(), "python3", "Python 3.12.3");
+        assert_eq!(diagnose(dir.path()).0, 1, "{python_home}");
+        std::fs::create_dir_all(dir.path().join(python_home).join("bin")).unwrap();
+        assert_eq!(diagnose(dir.path()), (0, vec![]), "{python_home}");
     }
 }

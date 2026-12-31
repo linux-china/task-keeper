@@ -1,5 +1,5 @@
 use crate::polyglot::PATH_SEPARATOR;
-use crate::polyglot::sdk::{find_installed, get_command_version, read_version_file, warn_not_found};
+use crate::polyglot::sdk::{find_installed, find_mismatch, get_command_version, read_version_file, warn_not_found};
 use std::env;
 use std::path::Path;
 use std::path::PathBuf;
@@ -63,20 +63,39 @@ fn uv_python_dir(home_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn init_env() {
-    if !env::current_dir()
+/// Whether the project has a virtual environment, whose Python is used instead of the one in `.python-version`
+fn has_venv() -> bool {
+    env::current_dir()
         .map(|dir| dir.join("venv").exists() || dir.join(".venv").exists())
         .unwrap_or(false)
-    {
-        if let Some(python_home) = find_sdk_home() {
-            reset_python_home(&python_home);
-        } else if let Some(python_version) = get_default_version() {
-            // `python3` could be a stub of Microsoft Store on Windows
-            let command_name = if cfg!(windows) { "python" } else { "python3" };
-            let default_version = get_command_version(command_name, "--version", "Python ");
-            warn_not_found("Python", &python_version, default_version);
-        }
+}
+
+pub fn init_env() {
+    if has_venv() {
+        return;
     }
+    if let Some(python_home) = find_sdk_home() {
+        reset_python_home(&python_home);
+    } else if let Some(python_version) = get_default_version() {
+        warn_not_found("Python", &python_version, get_system_version());
+    }
+}
+
+/// Tell why Python is not the required one, in the same cases as `init_env` warns.
+pub fn find_problem() -> Option<String> {
+    let python_version = get_default_version()?;
+    if has_venv() || find_sdk_home().is_some() {
+        return None;
+    }
+    find_mismatch("Python", &python_version, get_system_version())
+        .map(|problem| format!("{} (required by .python-version)", problem))
+}
+
+/// Version of Python in PATH
+fn get_system_version() -> Option<String> {
+    // `python3` could be a stub of Microsoft Store on Windows
+    let command_name = if cfg!(windows) { "python" } else { "python3" };
+    get_command_version(command_name, "--version", "Python ")
 }
 
 fn reset_python_home(python_home_path: &PathBuf) {

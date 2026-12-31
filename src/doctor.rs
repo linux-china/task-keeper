@@ -32,7 +32,9 @@ pub fn diagnose(no_dotenv: bool) -> usize {
             problems.report(&problem);
         }
     }
-    for problem in [polyglot::java::find_problem(), polyglot::node::find_problem()].iter().flatten() {
+    let language_problems =
+        [polyglot::java::find_problem(), polyglot::node::find_problem(), polyglot::python::find_problem()];
+    for problem in language_problems.iter().flatten() {
         problems.report(problem);
     }
     if polyglot::sdkman::is_available() {
